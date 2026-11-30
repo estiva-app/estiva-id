@@ -739,7 +739,10 @@ describe('a person making their own bot', () => {
   */
   it("publishes the new bot's profile with its maker's signed owner tag", async () => {
     const before = process.env.RELAY_BRIDGE_URL
+    // Admission is signed by the relay operator; without one the bot is never admitted.
+    const operator = await createRoleIdentity({ displayName: 'Relay Operator' })
     process.env.RELAY_BRIDGE_URL = 'https://estiva.estiva.app'
+    process.env.RELAY_OPERATOR_USER_ID = operator.id
     resetConfigForTests()
     const sent: { pubkey?: string; kind?: number; tags?: string[][] }[] = []
     vi.stubGlobal(
@@ -763,6 +766,7 @@ describe('a person making their own bot', () => {
       vi.unstubAllGlobals()
       if (before === undefined) Reflect.deleteProperty(process.env, 'RELAY_BRIDGE_URL')
       else process.env.RELAY_BRIDGE_URL = before
+      process.env.RELAY_OPERATOR_USER_ID = ''
       resetConfigForTests()
     }
   })
