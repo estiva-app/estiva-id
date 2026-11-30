@@ -14,7 +14,8 @@
  * The signing half is the client-credentials grant, which is the first time this
  * service issues a token with no person anywhere in the flow.
  */
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { resetConfigForTests } from '../../config.js'
 import { closePool, query, queryOne } from '../../db/pool.js'
 import { getActivePubkey } from '../../domain/keys.js'
 import { offboardPerson } from '../../domain/offboarding.js'
@@ -26,6 +27,7 @@ import {
 } from '../../domain/roles.js'
 import { createSession } from '../../domain/sessions.js'
 import { createUserWithKey, setUserStatus } from '../../domain/users.js'
+import { verifyAuthTag } from '../../nostr/nip-oa.js'
 import { prepareDatabase, truncateAll } from '../../test/db.js'
 import { requestToken } from '../../test/token.js'
 import { createApp } from '../app.js'
@@ -727,6 +729,42 @@ describe('a person making their own bot', () => {
     // Usable immediately: the secret is returned once and works.
     const token = await tokenFor(body.clientId, body.clientSecret)
     expect(token.status).toBe(200)
+  })
+
+  /*
+    PEE-79: apps learn whose agent this is from its profile, so the profile has
+    to go out when the agent is made, carrying the maker's signed tag. Before,
+    a new agent's profile waited for a rename, and its messages lit its owner's
+    Screener as a stranger's.
+  */
+  it("publishes the new bot's profile with its maker's signed owner tag", async () => {
+    const before = process.env.RELAY_BRIDGE_URL
+    process.env.RELAY_BRIDGE_URL = 'https://estiva.estiva.app'
+    resetConfigForTests()
+    const sent: { pubkey?: string; kind?: number; tags?: string[][] }[] = []
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (_url: string, init: RequestInit) => {
+        sent.push(JSON.parse(init.body as string))
+        return new Response(JSON.stringify({ accepted: true, event_id: 'abc' }), { status: 200 })
+      }),
+    )
+    try {
+      const { user, cookie } = await signedInAs('owner-tag@estiva.test', 'member')
+      const response = await makeBot(cookie, 'Laptop')
+      expect(response.status).toBe(200)
+      const { bot } = (await response.json()) as { bot: { pubkey: string } }
+
+      const profile = sent.find((e) => e.kind === 0 && e.pubkey === bot.pubkey)
+      const auth = profile?.tags?.filter((t) => t[0] === 'auth') ?? []
+      expect(auth).toHaveLength(1)
+      expect(verifyAuthTag(auth[0], bot.pubkey)).toBe(user.pubkey)
+    } finally {
+      vi.unstubAllGlobals()
+      if (before === undefined) Reflect.deleteProperty(process.env, 'RELAY_BRIDGE_URL')
+      else process.env.RELAY_BRIDGE_URL = before
+      resetConfigForTests()
+    }
   })
 
   it('is read-only, whatever it asks for', async () => {
