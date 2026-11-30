@@ -83,7 +83,9 @@ describe('buildProfile', () => {
   // person's carries none, so apps can tell whose agent it is.
   it("carries the owner's auth tag it is handed, and no tags when handed none", () => {
     const auth = ['auth', 'a'.repeat(64), '', 'b'.repeat(128)]
-    expect(buildProfile(BUZZ_PUBKEY, 1_753_300_200, { name: 'Claude' }, [auth]).tags).toEqual([auth])
+    expect(buildProfile(BUZZ_PUBKEY, 1_753_300_200, { name: 'Claude' }, [auth]).tags).toEqual([
+      auth,
+    ])
     expect(buildProfile(BUZZ_PUBKEY, 1_753_300_200, { name: 'Jan' }).tags).toEqual([])
   })
 
