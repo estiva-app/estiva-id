@@ -46,7 +46,9 @@ async function main(): Promise<void> {
     return
   }
 
-  out(`${rows.length} role account${rows.length === 1 ? '' : 's'} to republish (bot marker, and owner tag where owned):`)
+  out(
+    `${rows.length} role account${rows.length === 1 ? '' : 's'} to republish (bot marker, and owner tag where owned):`,
+  )
   for (const row of rows) out(`  ${row.display_name ?? row.id}`)
   out()
 
