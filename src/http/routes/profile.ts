@@ -189,6 +189,23 @@ export function profileRoutes(): Hono<AppEnv> {
       ? await admitMember(created.pubkey)
       : { ok: false, reason: 'no active key for this identity' }
 
+    /*
+      The new agent's profile — its name, the `bot` marker and its owner's
+      signed tag (PEE-79) — goes out once the relay admits it, as a person's
+      does at sign-in. Until then apps show a bare key, and its messages light
+      its owner's Screener. Never fails the create, like admission above.
+      why: https://github.com/estiva-app/estiva-docs/blob/main/decisions/an-agents-profile-says-whose-it-is.md
+    */
+    if (admission.ok) {
+      const outcome = await publishProfile(created.botUserId, { requestId: c.get('requestId') })
+      if (!outcome.published) {
+        c.get('log').warn(
+          { botUserId: created.botUserId, outcome },
+          'own bot created but its profile not published',
+        )
+      }
+    }
+
     await recordAudit({
       actorType: 'user',
       actorUserId: userId,
