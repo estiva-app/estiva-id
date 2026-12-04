@@ -361,7 +361,7 @@ describe('a link that cannot be acted on says why', () => {
       .rows[0]?.user_code as string
     const looked = await lookUp(code)
     expect(looked).toMatchObject({ status: 404, reason: 'used' })
-    expect(looked.message).toMatch(/already used.*signed in/i)
+    expect(looked.message).toMatch(/already used/i)
     await expire()
     expect(await lookUp(code)).toMatchObject({ reason: 'used' })
   })

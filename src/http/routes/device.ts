@@ -107,7 +107,7 @@ function checkLookupBudget(c: Context<AppEnv>): void {
  * collected has simply lapsed.
  */
 const REFUSALS = {
-  used: 'This link was already used, and the bot is signed in. You can close this page.',
+  used: 'This link was already used to sign the bot in. You can close this page.',
   approved: 'Approved. The bot will finish signing in shortly. You can close this page.',
   denied: 'This request was denied. If you meant to let the bot in, ask it for a new link.',
   expired: 'This link has expired. Ask the bot for a new one.',
@@ -129,8 +129,9 @@ function refusalFor(request: DeviceRequest | undefined): Refusal | undefined {
  * The request a code names, if it can still be acted on. A refusal is a 404
  * whose `detail.reason` says why (EST-8): the person reopening a link they
  * already approved was told "not valid" while the bot was signed in. Saying
- * which state a real code is in tells a guesser nothing — 20^8 codes that live
- * ten minutes, behind the lookup budget above.
+ * which state a code is in tells a guesser nothing they can act on: none of
+ * these states can be approved, denied or collected, a refusal names nobody,
+ * and 20^8 codes sit behind the lookup budget above.
  */
 async function pendingRequest(c: Context<AppEnv>) {
   checkLookupBudget(c)

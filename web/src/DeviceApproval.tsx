@@ -67,6 +67,18 @@ export function DeviceApproval({ initialCode }: { initialCode: string | null }) 
     if (initialCode) void lookUp(initialCode)
   }, [])
 
+  /**
+   * The link was used, approved, denied or ran out while the card was open
+   * (another tab, ten minutes passing): show that answer in place of the card,
+   * so its buttons go and nothing is reported as a failure.
+   */
+  const moved = (failure: unknown): boolean => {
+    const reason = failure instanceof ApiError ? failure.detail?.reason : undefined
+    if (typeof reason !== 'string' || !(settled(reason) || lapsed(reason))) return false
+    setState({ kind: 'missing', message: (failure as ApiError).message, reached: true, reason })
+    return true
+  }
+
   const approve = async (request: DeviceRequest) => {
     setBusy(true)
     setError(null)
@@ -76,7 +88,7 @@ export function DeviceApproval({ initialCode }: { initialCode: string | null }) 
       const result = await approveDeviceRequest(request.userCode, assertion)
       setState({ kind: 'approved', botName: result.botName })
     } catch (failure) {
-      setError(failure instanceof Error ? failure.message : 'Approval failed')
+      if (!moved(failure)) setError(failure instanceof Error ? failure.message : 'Approval failed')
     } finally {
       setBusy(false)
     }
@@ -88,7 +100,9 @@ export function DeviceApproval({ initialCode }: { initialCode: string | null }) 
       await denyDeviceRequest(request.userCode)
       setState({ kind: 'denied' })
     } catch (failure) {
-      setError(failure instanceof Error ? failure.message : 'Could not deny the request')
+      if (!moved(failure)) {
+        setError(failure instanceof Error ? failure.message : 'Could not deny the request')
+      }
     } finally {
       setBusy(false)
     }
