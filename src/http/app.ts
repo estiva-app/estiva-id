@@ -51,6 +51,13 @@ export function createApp(): Hono<AppEnv> {
 
     const startedAt = performance.now()
     await next()
+    // No other site may show these pages inside a frame (EST-6): sign-in, the
+    // account page and the admin pages would otherwise be clickjackable. Apps
+    // reach this origin only by top-level navigation (SPEC §4.4), so nothing
+    // legitimate frames it. Set after `next()` so error and static responses
+    // carry it too; X-Frame-Options for browsers that ignore frame-ancestors.
+    c.res.headers.set('Content-Security-Policy', "frame-ancestors 'none'")
+    c.res.headers.set('X-Frame-Options', 'DENY')
     log.info(
       {
         method: c.req.method,
