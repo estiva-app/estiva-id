@@ -38,6 +38,7 @@ import { recordAudit } from '../../domain/audit.js'
 import { consumeChallenge, storeChallenge } from '../../domain/challenges.js'
 import { findActiveCredential, recordCredentialUse } from '../../domain/credentials.js'
 import {
+  type DeviceRequest,
   activeOwnerOf,
   approveDeviceRequest,
   denyDeviceRequest,
@@ -54,6 +55,7 @@ import { authenticateServiceCredential } from '../../domain/roles.js'
 import { SESSION_COOKIE } from '../../domain/sessions.js'
 import { findUserById } from '../../domain/users.js'
 import {
+  AppError,
   badRequest,
   conflict,
   forbidden,
@@ -99,16 +101,46 @@ function checkLookupBudget(c: Context<AppEnv>): void {
 }
 
 /**
- * The request a code names, if it can still be acted on. Every refusal is the
- * same 404 to the caller: a person holding a lapsed code and a stranger
- * guessing one are told the same thing.
+ * Why a code cannot be acted on, and what the person holding it should do.
+ * A used or denied request keeps saying so after its ten minutes, because
+ * reopening yesterday's link is the likely case; an approval the bot never
+ * collected has simply lapsed.
+ */
+const REFUSALS = {
+  used: 'This link was already used to sign the bot in. You can close this page.',
+  approved: 'Approved. The bot will finish signing in shortly. You can close this page.',
+  denied: 'This request was denied. If you meant to let the bot in, ask it for a new link.',
+  expired: 'This link has expired. Ask the bot for a new one.',
+  unknown: 'That code is not valid. Check it, or ask the bot for a new link.',
+} as const
+
+type Refusal = keyof typeof REFUSALS
+
+function refusalFor(request: DeviceRequest | undefined): Refusal | undefined {
+  if (!request) return 'unknown'
+  if (request.status === 'redeemed') return 'used'
+  if (request.status === 'denied') return 'denied'
+  if (request.expired) return 'expired'
+  if (request.status === 'approved') return 'approved'
+  return undefined
+}
+
+/**
+ * The request a code names, if it can still be acted on. A refusal is a 404
+ * whose `detail.reason` says why (EST-8): the person reopening a link they
+ * already approved was told "not valid" while the bot was signed in. Saying
+ * which state a code is in tells a guesser nothing they can act on: none of
+ * these states can be approved, denied or collected, a refusal names nobody,
+ * and 20^8 codes sit behind the lookup budget above.
  */
 async function pendingRequest(c: Context<AppEnv>) {
   checkLookupBudget(c)
   const userCode = normalizeUserCode(c.req.param('code') ?? '')
   const request = userCode ? await findDeviceRequest(userCode) : undefined
-  if (!request || request.status !== 'pending' || request.expired) {
-    throw notFound('That code is not valid, or has expired. Ask the bot for a new one.')
+  const refusal = refusalFor(request)
+  if (refusal || !request) {
+    const reason = refusal ?? 'unknown'
+    throw new AppError('not_found', REFUSALS[reason], { reason })
   }
   return request
 }
