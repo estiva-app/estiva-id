@@ -333,3 +333,78 @@ describe('who may ask, and who may approve', () => {
     expect(await second.json()).toEqual({ error: 'slow_down' })
   })
 })
+
+/**
+ * A link that can no longer be acted on says why (EST-8). On 30 Nov Miky
+ * reopened two links the bot had already signed in with and was told to "ask
+ * the bot for a new one".
+ */
+describe('a link that cannot be acted on says why', () => {
+  const lookUp = async (userCode: string) => {
+    const response = await app.request(`/device/requests/${userCode}`)
+    const body = (await response.json()) as {
+      error: { message: string; detail?: { reason?: string } }
+    }
+    return {
+      status: response.status,
+      reason: body.error.detail?.reason,
+      message: body.error.message,
+    }
+  }
+
+  const expire = () =>
+    query(`update device_authorizations set expires_at = now() - interval '1 minute'`)
+
+  it('says a link the bot has signed in with was used, even once it is old', async () => {
+    await delegatedCookie(bot, miky)
+    const code = (await query<{ user_code: string }>('select user_code from device_authorizations'))
+      .rows[0]?.user_code as string
+    const looked = await lookUp(code)
+    expect(looked).toMatchObject({ status: 404, reason: 'used' })
+    expect(looked.message).toMatch(/already used.*signed in/i)
+    await expire()
+    expect(await lookUp(code)).toMatchObject({ reason: 'used' })
+  })
+
+  it('says an approved link the bot has not collected yet is approved, not that it is signed in', async () => {
+    const started = await startRequest(bot.clientId, bot.secret)
+    expect((await approve(started.body.user_code, miky.device)).status).toBe(200)
+    const looked = await lookUp(started.body.user_code)
+    expect(looked).toMatchObject({ status: 404, reason: 'approved' })
+    expect(looked.message).not.toMatch(/signed in/i)
+    // Pressing Approve again, from a second tab, says the same.
+    const again = await post(`/device/requests/${started.body.user_code}/options`, {})
+    expect(again.status).toBe(404)
+    expect(
+      ((await again.json()) as { error: { detail?: { reason?: string } } }).error.detail?.reason,
+    ).toBe('approved')
+  })
+
+  it('says an approved link the bot never collected has expired, once it is old', async () => {
+    const started = await startRequest(bot.clientId, bot.secret)
+    await approve(started.body.user_code, miky.device)
+    await expire()
+    expect(await lookUp(started.body.user_code)).toMatchObject({ reason: 'expired' })
+  })
+
+  it('says a denied link was denied, even once it is old', async () => {
+    const started = await startRequest(bot.clientId, bot.secret)
+    await post(`/device/requests/${started.body.user_code}/deny`, {})
+    expect(await lookUp(started.body.user_code)).toMatchObject({ status: 404, reason: 'denied' })
+    await expire()
+    expect(await lookUp(started.body.user_code)).toMatchObject({ reason: 'denied' })
+  })
+
+  it('says a link nobody acted on has expired', async () => {
+    const started = await startRequest(bot.clientId, bot.secret)
+    await expire()
+    const looked = await lookUp(started.body.user_code)
+    expect(looked).toMatchObject({ status: 404, reason: 'expired' })
+    expect(looked.message).toMatch(/expired/i)
+  })
+
+  it('says a code it does not know is not valid', async () => {
+    expect(await lookUp('BCDF-GHJK')).toMatchObject({ status: 404, reason: 'unknown' })
+    expect(await lookUp('not-a-code')).toMatchObject({ status: 404, reason: 'unknown' })
+  })
+})
