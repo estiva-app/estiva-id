@@ -50,7 +50,22 @@ export function createApp(): Hono<AppEnv> {
     c.header('x-request-id', requestId)
 
     const startedAt = performance.now()
-    await next()
+    /*
+      A request that never ends used to leave no line at all, because the one
+      below is written after `next()` (EST-7). So a write says when it starts,
+      and any request still open after 10 s says so, with its request id.
+    */
+    if (c.req.method !== 'GET' && c.req.method !== 'HEAD' && c.req.method !== 'OPTIONS') {
+      log.info({ method: c.req.method, path: c.req.path }, 'request started')
+    }
+    const stillOpen = setTimeout(() => {
+      log.warn({ method: c.req.method, path: c.req.path }, 'request still open after 10 s')
+    }, 10_000)
+    try {
+      await next()
+    } finally {
+      clearTimeout(stillOpen)
+    }
     // No other site may show these pages inside a frame (EST-6): sign-in, the
     // account page and the admin pages would otherwise be clickjackable. Apps
     // reach this origin only by top-level navigation (SPEC §4.4), so nothing

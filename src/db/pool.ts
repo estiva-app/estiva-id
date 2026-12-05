@@ -17,6 +17,15 @@ export function getPool(): pg.Pool {
     connectionString: config().DATABASE_URL,
     max: 10,
     idleTimeoutMillis: 30_000,
+    /*
+      Nothing waits forever (EST-7). Without these, a pool with every client
+      busy, or a statement stuck behind a lock, held a person's /sign open for
+      minutes with no error anywhere. A normal request takes well under 200 ms.
+      Migrations lift the statement and lock limits for their own transaction.
+    */
+    connectionTimeoutMillis: 5_000,
+    statement_timeout: 10_000,
+    lock_timeout: 5_000,
   })
   return pool
 }
