@@ -65,7 +65,6 @@ export async function migrate(log: (message: string) => void = () => {}): Promis
       // A migration may rewrite a large table: the pool's request-sized limits
       // (EST-7) do not apply to it.
       await client.query('SET LOCAL statement_timeout = 0')
-      await client.query('SET LOCAL lock_timeout = 0')
       await client.query(sql)
       await client.query('insert into schema_migrations (name, checksum) values ($1, $2)', [
         name,
