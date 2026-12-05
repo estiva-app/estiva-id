@@ -9,7 +9,7 @@ import { Hono } from 'hono'
 import { query } from '../db/pool.js'
 import { type ServerErrorContext, reportServerError, signedInAs } from '../domain/server-errors.js'
 import type { Session } from '../domain/sessions.js'
-import { AppError, toErrorBody } from '../errors.js'
+import { AppError, toErrorBody, unavailable } from '../errors.js'
 import { type Logger, logger } from '../logger.js'
 import { adminRoutes } from './routes/admin.js'
 import { authRoutes } from './routes/auth.js'
@@ -37,6 +37,21 @@ export interface AppEnv {
     /** Who a server error's report names, set by a route that has proven it (PROD-6). */
     reportAs: ServerErrorContext['as']
   }
+}
+
+/**
+ * A wait the pool's limits cut short (EST-7): no free client in time (pg-pool's
+ * own message), a statement past `statement_timeout` (SQLSTATE 57014) or a lock
+ * past `lock_timeout` (55P03).
+ */
+export function isDatabaseTimeout(error: unknown): boolean {
+  if (!(error instanceof Error)) return false
+  const code = (error as { code?: unknown }).code
+  return (
+    code === '57014' ||
+    code === '55P03' ||
+    error.message === 'timeout exceeded when trying to connect'
+  )
 }
 
 export function createApp(): Hono<AppEnv> {
@@ -136,6 +151,12 @@ export function createApp(): Hono<AppEnv> {
   )
 
   app.onError((error, c) => {
+    // The pool's own limits (EST-7) say "busy, try again", not "broken": a 503
+    // the apps' signer retries quietly, rather than a 500 it reads as a refusal.
+    if (isDatabaseTimeout(error)) {
+      c.get('log')?.warn({ err: error }, 'database timeout')
+      return c.json(toErrorBody(unavailable('Estiva ID is busy; try again')), 503)
+    }
     if (error instanceof AppError) {
       // Expected refusals are information, not incidents — log at warn so the
       // signal from a real fault is not buried by policy denials.
