@@ -3,3 +3,10 @@
 allowBuilds:
   '@biomejs/biome': true
   esbuild: true
+
+# Storybook's docgen plugin pins glob 13 and minimatch 10, which carry
+# GHSA-qxr8-q827-836c and GHSA-g3hv-75wg-m249 with no patch on those lines
+# (EST-9). Dev-only; drop these once @storybook/react-vite moves on.
+overrides:
+  glob: ^14.0.6
+  minimatch: ^11.0.1
