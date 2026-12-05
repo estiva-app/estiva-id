@@ -59,6 +59,7 @@ import { signEvent } from '../../nostr/keys.js'
 import type { AppEnv } from '../app.js'
 import { bearerToken } from '../bearer.js'
 import { allowOrigin, preflight } from '../cors.js'
+import { SIGN_DEADLINE_MS, deadline } from '../deadline.js'
 
 const unsignedEventSchema = z.object({
   kind: z.number().int().min(0).max(65535),
@@ -76,7 +77,7 @@ export function signRoutes(): Hono<AppEnv> {
 
   routes.options('/sign', preflight('POST, OPTIONS', 'authorization, content-type'))
 
-  routes.post('/sign', async (c) => {
+  routes.post('/sign', deadline(SIGN_DEADLINE_MS), async (c) => {
     const cfg = config()
     const requestId = c.get('requestId')
 

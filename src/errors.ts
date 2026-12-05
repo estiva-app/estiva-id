@@ -15,6 +15,7 @@ export type ErrorCode =
   | 'policy_violation'
   | 'rate_limited'
   | 'internal'
+  | 'unavailable'
 
 const STATUS_BY_CODE: Record<ErrorCode, number> = {
   bad_request: 400,
@@ -25,6 +26,7 @@ const STATUS_BY_CODE: Record<ErrorCode, number> = {
   policy_violation: 422,
   rate_limited: 429,
   internal: 500,
+  unavailable: 503,
 }
 
 export class AppError extends Error {
@@ -70,6 +72,14 @@ export const policyViolation = (message: string, detail?: Record<string, unknown
  */
 export const rateLimited = (message: string, detail?: Record<string, unknown>) =>
   new AppError('rate_limited', message, detail)
+
+/**
+ * The request ran past its deadline (EST-7). Distinct from `internal`: nothing
+ * is known to be wrong with the request, and trying again is the right move.
+ * The apps' signer reads a 503 as "no answer", never as a refusal.
+ */
+export const unavailable = (message: string, detail?: Record<string, unknown>) =>
+  new AppError('unavailable', message, detail)
 
 export interface ErrorBody {
   error: { code: ErrorCode; message: string; detail?: Record<string, unknown> }
