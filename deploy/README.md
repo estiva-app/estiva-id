@@ -40,11 +40,14 @@ ExecStart=/usr/bin/cloudflared --no-autoupdate tunnel --protocol http2 run --tok
 **`--protocol http2` is on purpose** (since 5 Dec 2026): over the default QUIC,
 two of the tunnel's four connections kept losing packets and dropping, and
 requests on them stalled until the edge gave up (`Request failed … context
-canceled` in `journalctl -u cloudflared`). Over TCP that stall goes away. Do
-not remove the flag without measuring the failures first. `cloudflared` is
-installed from the GitHub release `.deb` (no apt source), so an upgrade is
-`dpkg -i` of the new release after checking its SHA256 against the release
-notes; `--no-autoupdate` keeps it from changing under us.
+canceled` in `journalctl -u cloudflared`). It was switched to TCP to stop that;
+the before and after counts are on Ship issue f24fb146. Do not remove the flag
+without measuring the failures first. `cloudflared` is installed from the
+GitHub release `.deb` (no apt source), so an upgrade is `dpkg -i` of the new
+release after checking its SHA256 against the release notes, then
+`systemctl restart cloudflared` at a quiet moment: the package does not restart
+it, and every app is unreachable for about 30 s while the tunnel reconnects.
+`--no-autoupdate` keeps it from changing under us.
 
 `--token-file` means routing lives in Cloudflare's dashboard, not on the server.
 **Editing `/etc/cloudflared/config.yml` does nothing** for this tunnel, and
