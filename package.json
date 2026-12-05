@@ -35,7 +35,7 @@
     "db:down": "docker compose down"
   },
   "dependencies": {
-    "@hono/node-server": "^2.1.4",
+    "@hono/node-server": "^2.1.6",
     "@noble/ciphers": "^2.3.0",
     "@noble/curves": "^1.8.1",
     "@noble/hashes": "^1.7.1",
