@@ -201,14 +201,7 @@ export function sentryTransaction(timing: PageTiming, eventId: string, now: numb
       account: timing.account,
       screen: timing.screen,
       how: timing.how,
-      // The kind of open: nothing kept in this browser, a new tab or reload, or a move inside the app.
-      open:
-        timing.how === 'in-app'
-          ? 'in-app'
-          : timing.kept === false
-            ? 'nothing-kept'
-            : 'new-tab-or-reload',
-      ...(timing.kept !== undefined ? { kept: timing.kept ? 'yes' : 'no' } : {}),
+      ...openKind(timing),
       ready: timing.ready,
       browser: timing.browser.name,
     },
@@ -227,6 +220,22 @@ export function sentryTransaction(timing: PageTiming, eventId: string, now: numb
     spans: [],
     ...measurementsOf(timing),
   }
+}
+
+/**
+ * The kind of open, only when it is known: a move inside the app; on a page
+ * load, nothing kept in this browser or a new tab or reload, from `kept`. Leaf
+ * keeps no copy of the workspace, so it has nothing to lack and every Leaf page
+ * load is a new tab or reload (the browser's cache of its code is not counted
+ * here). A page load from an app that keeps a copy but did not say whether it
+ * held anything carries no kind, so its first opens and new tabs are never
+ * mixed under one.
+ */
+function openKind(timing: PageTiming): { open?: 'in-app' | 'nothing-kept' | 'new-tab-or-reload' } {
+  if (timing.how === 'in-app') return { open: 'in-app' }
+  if (timing.kept === false) return { open: 'nothing-kept' }
+  if (timing.kept === true || timing.app === 'estiva-leaf') return { open: 'new-tab-or-reload' }
+  return {}
 }
 
 function measurementsOf(timing: PageTiming) {

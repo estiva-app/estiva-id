@@ -58,7 +58,7 @@ const sentEvent = () => JSON.parse(sentCalls()[0]?.body.split('\n')[2] ?? 'null'
 
 beforeAll(async () => {
   process.env.SENTRY_DSNS = `estiva-ship=${ERRORS_DSN},estiva-peek=${ERRORS_DSN}`
-  process.env.TIMINGS_DSNS = `estiva-ship=${TIMINGS_DSN}`
+  process.env.TIMINGS_DSNS = `estiva-ship=${TIMINGS_DSN},estiva-leaf=${TIMINGS_DSN}`
   resetConfigForTests()
   await prepareDatabase()
   app = createApp()
@@ -125,7 +125,6 @@ describe('POST /timing', () => {
       account: 'person',
       screen: 'issue',
       how: 'new-tab',
-      open: 'new-tab-or-reload',
       ready: 'placeholder-gone',
       browser: 'Chrome',
     })
@@ -237,7 +236,7 @@ describe('POST /timing', () => {
       'asks.estiva_id': { value: 2, unit: 'none' },
       'asks.relay': { value: 3, unit: 'none' },
     })
-    expect(event.tags).toMatchObject({ open: 'nothing-kept', kept: 'no' })
+    expect(event.tags.open).toBe('nothing-kept')
   })
 
   it('sends the steps of a move inside the app too, as a move, with nothing said about what was kept', async () => {
@@ -253,7 +252,24 @@ describe('POST /timing', () => {
     expect(event.measurements?.['spent.estiva_id']).toEqual({ value: 800, unit: 'millisecond' })
     expect(event.measurements?.['asks.estiva_id']).toEqual({ value: 2, unit: 'none' })
     expect(event.tags.open).toBe('in-app')
-    expect(event.tags.kept).toBeUndefined()
+  })
+
+  it('calls a page load that kept something a new tab or reload, and gives one that did not say no kind at all', async () => {
+    await send(personToken, { ...timing(), kept: true })
+    expect(sentEvent().tags.open).toBe('new-tab-or-reload')
+    sentry.mockClear()
+    await send(personToken, timing())
+    expect(sentEvent().tags.open).toBeUndefined()
+  })
+
+  it('calls every Leaf page load a new tab or reload, since Leaf keeps no copy to have or lack', async () => {
+    await query('update app_credentials set redirect_uris = $1 where client_id = $2', [
+      [`${ORIGIN}/auth/callback`],
+      'estiva-leaf',
+    ])
+    const leafToken = (await issueToken({ pubkey: personPubkey, clientId: 'estiva-leaf' })).token
+    await send(leafToken, { ...timing(), screen: 'document' })
+    expect(sentEvent().tags.open).toBe('new-tab-or-reload')
   })
 
   it('leaves out all six steps when they do not add up to the wait or one is not a whole number, and still sends the wait', async () => {
@@ -274,8 +290,7 @@ describe('POST /timing', () => {
     await send(personToken, { ...timing(), idAsks: 2.5, relayAsks: 1e9, kept: 'plantedtitle' })
     const event = sentEvent()
     expect(event.measurements).toBeUndefined()
-    expect(event.tags.kept).toBeUndefined()
-    expect(event.tags.open).toBe('new-tab-or-reload')
+    expect(event.tags.open).toBeUndefined()
     expect(sentCalls()[0]?.body).not.toContain('plantedtitle')
   })
 
