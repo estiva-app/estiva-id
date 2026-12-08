@@ -9,7 +9,8 @@
  * once to the 14-day end and the idle end lives on the session row.
  */
 import { createHash, randomBytes } from 'node:crypto'
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import { resetConfigForTests } from '../../config.js'
 import { closePool, query } from '../../db/pool.js'
 import { createSession } from '../../domain/sessions.js'
 import { createTestAccount } from '../../domain/test-accounts.js'
@@ -210,6 +211,16 @@ describe('a passkey sign-in', () => {
 })
 
 describe('a bot’s delegated sign-in', () => {
+  // Only a developer's test bot, named in the deployment's settings, has one.
+  beforeEach(() => {
+    process.env.DEVELOPER_BOT_CLIENT_IDS = CLIENT
+    resetConfigForTests()
+  })
+  afterEach(() => {
+    process.env.DEVELOPER_BOT_CLIENT_IDS = ''
+    resetConfigForTests()
+  })
+
   it('ends 24 hours after it was granted, and renewing it does not extend it', async () => {
     const ada = await createUserWithKey({ email: 'ada@example.test', displayName: 'Ada' })
     const session = await createSession({
