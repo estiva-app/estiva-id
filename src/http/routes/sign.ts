@@ -53,7 +53,7 @@ import { recordAudit } from '../../domain/audit.js'
 import { checkDelegation, withDelegateTag } from '../../domain/delegation.js'
 import { verifyToken } from '../../domain/jwt.js'
 import { findSignerByPubkey, withUserSecretKey } from '../../domain/keys.js'
-import { evaluateSignPolicy } from '../../domain/policy.js'
+import { evaluateDelegatedSignPolicy, evaluateSignPolicy } from '../../domain/policy.js'
 import { badRequest, forbidden, policyViolation, unauthenticated } from '../../errors.js'
 import { signEvent } from '../../nostr/keys.js'
 import type { AppEnv } from '../app.js'
@@ -185,12 +185,14 @@ export function signRoutes(): Hono<AppEnv> {
       content: parsed.data.event.content,
     }
 
-    const decision = evaluateSignPolicy(
+    const appDecision = evaluateSignPolicy(
       unsigned,
       app,
       cfg.SIGN_NIP98_ALLOWED_URL_PREFIXES,
       cfg.SIGN_RELAY_AUTH_ALLOWED_URLS,
     )
+    const decision =
+      appDecision.allowed && delegate ? evaluateDelegatedSignPolicy(unsigned) : appDecision
     if (!decision.allowed) {
       // "Done when: an app asking to sign a kind outside its list is refused,
       // and the refusal is logged."

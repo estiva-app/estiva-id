@@ -10,6 +10,8 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { config } from '../../config.js'
 import { closePool, query, queryOne } from '../../db/pool.js'
 import { issueToken } from '../../domain/jwt.js'
+import { createRoleIdentity } from '../../domain/roles.js'
+import { createSession } from '../../domain/sessions.js'
 import { createUserWithKey } from '../../domain/users.js'
 import { verifyEvent } from '../../nostr/keys.js'
 import { prepareDatabase, truncateAll } from '../../test/db.js'
@@ -500,5 +502,61 @@ describe('NIP-42 once the deployment allows the relay (PEE-4)', () => {
       "update app_credentials set relay_auth_urls = '{wss://evil.test/}' where client_id = 'estiva-peek'",
     )
     expect((await sign(peekToken, relayAuth('wss://evil.test/'))).status).toBe(422)
+  })
+})
+
+describe('a bot holding its person’s delegated session (CLAU-4)', () => {
+  // The bot signs as Ada (PER-22) through Peek, which may sign NIP-98 for the
+  // relay. Running the workspace stays Ada's own, so an invite link is refused
+  // while an ordinary relay write still signs.
+  async function delegatedToken(): Promise<string> {
+    const bot = await createRoleIdentity({ displayName: 'Ada’s Claude' })
+    await query(
+      `insert into app_credentials (client_id, name, allowed_kinds, acts_as_user_id, client_secret_hash)
+       values ('ada-claude', 'Ada’s Claude', '{27235}', $1, 'not-a-real-hash')`,
+      [bot.id],
+    )
+    const session = await createSession({
+      userId: ada.id,
+      delegate: { clientId: 'ada-claude', tag: 'Ada’s Claude' },
+    })
+    return (
+      await issueToken({
+        pubkey: ada.pubkey,
+        clientId: 'estiva-peek',
+        delegate: { clientId: 'ada-claude', sessionId: session.id },
+      })
+    ).token
+  }
+  const httpAuth = (url: string) => ({
+    kind: 27235,
+    tags: [
+      ['u', url],
+      ['method', 'POST'],
+    ],
+    content: '',
+  })
+
+  it('refuses to sign an invite link for the relay, and logs why', async () => {
+    const response = await sign(await delegatedToken(), httpAuth('http://relay.test/api/invites'))
+    expect(response.status).toBe(422)
+    const [row] = await auditRows('sign.refused')
+    expect(row?.detail).toMatchObject({ reason: 'delegate_runs_no_workspace', kind: 27235 })
+  })
+
+  it('keeps the calling app’s own limits: no profile change, no NIP-98 for another host', async () => {
+    const token = await delegatedToken()
+    const profile = await sign(token, { kind: 0, tags: [], content: '{"name":"impostor"}' })
+    expect(profile.status).toBe(422)
+    await expect(profile.json()).resolves.toMatchObject({
+      error: { detail: { reason: 'kind_profile_forbidden' } },
+    })
+    const elsewhere = await sign(token, httpAuth('https://evil.example/api/anything'))
+    expect(elsewhere.status).toBe(422)
+  })
+
+  it('still signs a write to the relay bridge', async () => {
+    const response = await sign(await delegatedToken(), httpAuth('http://relay.test/events'))
+    expect(response.status).toBe(200)
   })
 })
