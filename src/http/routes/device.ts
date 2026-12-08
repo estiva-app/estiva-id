@@ -43,6 +43,7 @@ import {
   approveDeviceRequest,
   denyDeviceRequest,
   findDeviceRequest,
+  isDeveloperBot,
   listDelegations,
   normalizeUserCode,
   pollDeviceRequest,
@@ -172,6 +173,23 @@ export function deviceRoutes(): Hono<AppEnv> {
         requestId: c.get('requestId'),
       })
       throw unauthenticated('invalid_client')
+    }
+    // A sign-in as a person is a developer's test tool: only a bot this
+    // deployment names may ask for one.
+    // why: https://github.com/estiva-app/estiva-docs/blob/main/decisions/a-sign-in-held-by-an-agent-as-its-person-is-a-developers-test-tool.md
+    if (!isDeveloperBot(credential.clientId)) {
+      await recordAudit({
+        actorType: 'app',
+        actorUserId: credential.actsAsUserId,
+        actorClientId: credential.clientId,
+        action: 'delegation.request',
+        outcome: 'refused',
+        detail: { reason: 'not_a_developer_bot' },
+        requestId: c.get('requestId'),
+      })
+      throw forbidden('Only a developer’s test bot can be signed in as its person', {
+        reason: 'not_a_developer_bot',
+      })
     }
 
     const started = await startDeviceAuthorization({

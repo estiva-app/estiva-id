@@ -73,7 +73,6 @@ export type PolicyRefusalReason =
   | 'nip98_url_not_allowed'
   | 'relay_auth_missing_relay'
   | 'relay_auth_relay_not_allowed'
-  | 'delegate_runs_no_workspace'
 
 export type PolicyDecision =
   | { allowed: true }
@@ -178,50 +177,6 @@ export function evaluateSignPolicy(
     }
   }
 
-  return { allowed: true }
-}
-
-/**
- * What running the workspace signs: deleting a team (9008), admitting,
- * removing and re-roling people and the workspace icon (9030–9033),
- * archiving a person's identity (9035, 9036), and moderation (9040–9044).
- */
-const WORKSPACE_ADMIN_KINDS: readonly number[] = [
-  9008, 9030, 9031, 9032, 9033, 9035, 9036, 9040, 9041, 9042, 9043, 9044,
-]
-/** Creating an invite link. Claiming one (`/api/invites/claim`) is the joiner's own route. */
-const WORKSPACE_ADMIN_EXACT_PATHS: readonly string[] = ['/api/invites']
-/** Reading the roster's roles, and the moderation reports and audit. */
-const WORKSPACE_ADMIN_PATH_PREFIXES: readonly string[] = ['/api/members', '/moderation']
-
-/**
- * What a bot signing as its person (a delegated session, PER-22) may never
- * have signed: running the workspace stays the person's own, so none of the
- * commands above and no NIP-98 to the relay's invite, member or moderation
- * routes. Checked on top of {@link evaluateSignPolicy}, never instead of it.
- *
- * why: https://github.com/estiva-app/estiva-docs/blob/main/decisions/a-persons-agent-is-in-the-company-through-its-person-and-holds-no-workspace-role.md
- */
-export function evaluateDelegatedSignPolicy(event: UnsignedEvent): PolicyDecision {
-  const refusal = refuse(
-    'delegate_runs_no_workspace',
-    "Running the workspace stays the person's own; a delegated session cannot sign it",
-  )
-  if (WORKSPACE_ADMIN_KINDS.includes(event.kind)) return refusal
-  if (event.kind === KIND_HTTP_AUTH) {
-    let path: string
-    try {
-      path = new URL(tagValue(event, 'u') ?? '').pathname.replace(/\/+$/, '')
-    } catch {
-      return { allowed: true } // no URL: evaluateSignPolicy refuses it
-    }
-    if (
-      WORKSPACE_ADMIN_EXACT_PATHS.includes(path) ||
-      WORKSPACE_ADMIN_PATH_PREFIXES.some((p) => path === p || path.startsWith(`${p}/`))
-    ) {
-      return refusal
-    }
-  }
   return { allowed: true }
 }
 

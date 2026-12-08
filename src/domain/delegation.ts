@@ -16,6 +16,7 @@
  *   * the session is marked, and everything minted from it says so.
  */
 import { createHash, randomBytes, randomInt } from 'node:crypto'
+import { config } from '../config.js'
 import { query, queryOne, withTransaction } from '../db/pool.js'
 import type { TokenDelegate } from './jwt.js'
 import { createSession, liveSessionSql } from './sessions.js'
@@ -331,9 +332,25 @@ export async function pollDeviceRequest(input: {
   }
 }
 
+/**
+ * Whether this bot may be signed in as its person at all: only a developer's
+ * test bot, named in the deployment's settings.
+ * why: https://github.com/estiva-app/estiva-docs/blob/main/decisions/a-sign-in-held-by-an-agent-as-its-person-is-a-developers-test-tool.md
+ */
+export function isDeveloperBot(clientId: string): boolean {
+  return config().DEVELOPER_BOT_CLIENT_IDS.includes(clientId)
+}
+
 export type DelegationCheck =
   | { ok: true; userId: string; tag: string }
-  | { ok: false; reason: 'delegation_unknown' | 'delegation_ended' | 'delegate_disabled' }
+  | {
+      ok: false
+      reason:
+        | 'delegation_unknown'
+        | 'delegation_ended'
+        | 'delegate_disabled'
+        | 'not_a_developer_bot'
+    }
 
 /**
  * Whether a token's delegation still stands — asked on **every** `/sign`,
@@ -368,6 +385,7 @@ export async function checkDelegation(delegate: TokenDelegate): Promise<Delegati
     return { ok: false, reason: 'delegation_unknown' }
   }
   if (!row.live) return { ok: false, reason: 'delegation_ended' }
+  if (!isDeveloperBot(delegate.clientId)) return { ok: false, reason: 'not_a_developer_bot' }
   if (row.credential_status !== 'active' || row.bot_status !== 'active') {
     return { ok: false, reason: 'delegate_disabled' }
   }

@@ -150,6 +150,19 @@ const schema = z.object({
   DELEGATED_JWT_TTL_SECONDS: z.coerce.number().int().positive().default(300),
 
   /**
+   * The bots that may be signed in as their person (the device flow, PER-22),
+   * by client id, comma-separated: developers' test bots, e.g. `claude-agent`.
+   *
+   * A test tool for whoever runs this deployment, not a product feature: no
+   * screen or admin API changes it. Empty means no bot is signed in as anyone.
+   * Checked when a bot asks and again on every signature, decryption and
+   * directory read, so taking a bot off the list ends its sign-in at once.
+   * Through the sign-in the bot does everything its person can.
+   * why: https://github.com/estiva-app/estiva-docs/blob/main/decisions/a-sign-in-held-by-an-agent-as-its-person-is-a-developers-test-tool.md
+   */
+  DEVELOPER_BOT_CLIENT_IDS: commaSeparated,
+
+  /**
    * URL prefixes that a NIP-98 (kind 27235) event may target. Empty means
    * **refuse all 27235 signing** — the relay bridge host follows from PEEK-33,
    * and fail-closed matches Buzz's own posture on `pubkey_allowlist`.

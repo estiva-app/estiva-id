@@ -6,8 +6,8 @@
  * PEEK-71: *"an app asking to sign a kind outside its list is refused, and the
  * refusal is logged."*
  */
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
-import { config } from '../../config.js'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import { config, resetConfigForTests } from '../../config.js'
 import { closePool, query, queryOne } from '../../db/pool.js'
 import { issueToken } from '../../domain/jwt.js'
 import { createRoleIdentity } from '../../domain/roles.js'
@@ -505,10 +505,19 @@ describe('NIP-42 once the deployment allows the relay (PEE-4)', () => {
   })
 })
 
-describe('a bot holding its person’s delegated session (CLAU-4)', () => {
+describe('a developer’s bot holding its person’s delegated session (CLAU-6)', () => {
   // The bot signs as Ada (PER-22) through Peek, which may sign NIP-98 for the
-  // relay. Running the workspace stays Ada's own, so an invite link is refused
-  // while an ordinary relay write still signs.
+  // relay. It is a developer's test bot, named in the deployment's settings, so
+  // it signs whatever Ada's Peek could, running the workspace included.
+  beforeEach(() => {
+    process.env.DEVELOPER_BOT_CLIENT_IDS = 'ada-claude'
+    resetConfigForTests()
+  })
+  afterEach(() => {
+    process.env.DEVELOPER_BOT_CLIENT_IDS = ''
+    resetConfigForTests()
+  })
+
   async function delegatedToken(): Promise<string> {
     const bot = await createRoleIdentity({ displayName: 'Ada’s Claude' })
     await query(
@@ -537,11 +546,22 @@ describe('a bot holding its person’s delegated session (CLAU-4)', () => {
     content: '',
   })
 
-  it('refuses to sign an invite link for the relay, and logs why', async () => {
-    const response = await sign(await delegatedToken(), httpAuth('http://relay.test/api/invites'))
-    expect(response.status).toBe(422)
+  it('signs what runs the workspace as its person: an invite link for the relay', async () => {
+    const token = await delegatedToken()
+    const invite = await sign(token, httpAuth('http://relay.test/api/invites'))
+    expect(invite.status).toBe(200)
+    const signed = ((await invite.json()) as { event: { pubkey: string; kind: number } }).event
+    expect(signed).toMatchObject({ pubkey: ada.pubkey, kind: 27235 })
+  })
+
+  it('stops signing at once when the deployment no longer names the bot, and logs why', async () => {
+    const token = await delegatedToken()
+    process.env.DEVELOPER_BOT_CLIENT_IDS = ''
+    resetConfigForTests()
+    const response = await sign(token, httpAuth('http://relay.test/events'))
+    expect(response.status).toBe(401)
     const [row] = await auditRows('sign.refused')
-    expect(row?.detail).toMatchObject({ reason: 'delegate_runs_no_workspace', kind: 27235 })
+    expect(row?.detail).toMatchObject({ reason: 'not_a_developer_bot', delegate: 'ada-claude' })
   })
 
   it('keeps the calling app’s own limits: no profile change, no NIP-98 for another host', async () => {

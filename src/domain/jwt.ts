@@ -154,10 +154,11 @@ export async function issueToken(input: {
   const { kid, key } = await loadActiveSigningKey()
 
   /*
-    RFC 8693's actor claim: `sub` is still the person — the key that signs, and
-    what Convex reads as the user — and `act` says who is actually driving.
-    A relying party that ignores `act` sees the person, which is correct for
-    what it decides; this service reads it back on every `/sign`.
+    RFC 8693's actor claim, as this service's own stamp: `sub` is still the
+    person — the key that signs, and what an app reads as the user — and `act`
+    says which developer's test bot is driving. Only this service reads it, on
+    every `/sign`, `/nip44` and directory call; discovery does not advertise it
+    and an app ignores it, seeing the person.
   */
   const claims = input.delegate
     ? { act: { sub: input.delegate.clientId }, sid: input.delegate.sessionId }
@@ -276,6 +277,9 @@ export function discoveryDocument(): Record<string, unknown> {
     subject_types_supported: ['public'],
     // No `id_token_signing_alg_values_supported`: no ID token is issued. The
     // access token's algorithm is the JWKS key's `alg`, matched by `kid`.
-    claims_supported: ['sub', 'aud', 'iss', 'exp', 'iat', 'act', 'sid'],
+    // Not `act` or `sid`: a delegated token carries them for this service's
+    // own `/sign`, and the protocol does not offer a bot holding a person's
+    // sign-in (a developer's test tool, SPEC §4.4's note).
+    claims_supported: ['sub', 'aud', 'iss', 'exp', 'iat'],
   }
 }

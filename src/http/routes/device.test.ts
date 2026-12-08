@@ -11,7 +11,7 @@
 import { createHash, randomBytes } from 'node:crypto'
 import { decodeJwt } from 'jose'
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
-import { config } from '../../config.js'
+import { config, resetConfigForTests } from '../../config.js'
 import { closePool, query } from '../../db/pool.js'
 import { findAppPolicy } from '../../domain/apps.js'
 import { createInvite } from '../../domain/invites.js'
@@ -147,11 +147,16 @@ beforeEach(async () => {
   ])
   miky = await enrol('miky@example.test', 'Miky Example')
   bot = await createOwnBot({ ownerUserId: miky.id, label: 'Claude' })
+  // Miky's Claude is a developer's test bot, named in the deployment's settings.
+  process.env.DEVELOPER_BOT_CLIENT_IDS = bot.clientId
+  resetConfigForTests()
   const policy = await findAppPolicy(PEEK)
   peekKind = policy?.allowedKinds.find((k) => ![0, 27235, 22242].includes(k)) as number
 })
 
 afterAll(async () => {
+  process.env.DEVELOPER_BOT_CLIENT_IDS = ''
+  resetConfigForTests()
   await closePool()
 })
 
@@ -299,6 +304,19 @@ describe('who may ask, and who may approve', () => {
     await query('update device_authorizations set last_polled_at = null')
     const polled = await poll(started.body.device_code, bot.clientId, bot.secret)
     expect(await polled.json()).toEqual({ error: 'authorization_pending' })
+  })
+
+  it('refuses a person’s own bot the deployment does not name as a developer’s, and logs why', async () => {
+    const ada = await enrol('ada@example.test', 'Ada')
+    const adasBot = await createOwnBot({ ownerUserId: ada.id, label: 'Claude' })
+    const started = await startRequest(adasBot.clientId, adasBot.secret)
+    expect(started.status).toBe(403)
+    expect(started.body).toMatchObject({ error: { detail: { reason: 'not_a_developer_bot' } } })
+    const audit = await query<{ detail: unknown }>(
+      `select detail from audit_events where action = 'delegation.request' and outcome = 'refused'`,
+    )
+    expect(audit.rows.map((r) => r.detail)).toEqual([{ reason: 'not_a_developer_bot' }])
+    expect((await query('select 1 from device_authorizations')).rows).toHaveLength(0)
   })
 
   it('refuses a workspace role, which has nobody to act as', async () => {
