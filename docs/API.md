@@ -947,11 +947,14 @@ runs as one container, so that is a per-deployment limit today; it would not be
 under two replicas, and anything that scales this service out has to move the
 counter into Postgres or Redis first.
 
-## A bot signed in as its owner (PER-22)
+## A developer's test bot signed in as its owner (PER-22, CLAU-6)
 
-The device flow (RFC 8628's shape, `npm login`'s UX). A **personal bot**, meaning a
-role identity with an owner, asks for a session as that owner, and the owner
-approves it with a passkey. The bot receives a **session**, not an access token,
+The device flow (RFC 8628's shape, `npm login`'s UX). A **developer's test bot**,
+meaning a role identity with an owner whose client id is in
+`DEVELOPER_BOT_CLIENT_IDS`, asks for a session as that owner, and the owner
+approves it with a passkey. It is a test tool of this deployment, not part of
+the protocol (SPEC §4.4's note), and through it the bot signs everything its
+owner's app could, running the workspace included. The bot receives a **session**, not an access token,
 because its consumer is a headless browser driving the real apps through
 `/authorize`.
 
@@ -969,6 +972,9 @@ The person-facing page is `/device?code=XXXX-XXXX`.
 
 - **Only the bot's owner can approve**, and the check runs after the assertion
   verifies. A workspace role has no owner, so it cannot ask (`401 invalid_client`).
+- **Only a bot the deployment names can ask.** Any other personal bot gets
+  `403 detail.reason: not_a_developer_bot`, audited as a refused
+  `delegation.request`. Empty `DEVELOPER_BOT_CLIENT_IDS` means no bot can.
 - **Approval is its own ceremony** (`delegation`). A cookie the person already
   holds approves nothing.
 - `/device/token` answers RFC 8628's errors as `400 { error }`:
@@ -980,11 +986,13 @@ The person-facing page is `/device?code=XXXX-XXXX`.
   Only `/me`, `/auth/logout`, `/authorize` and `/token` accept it. It lasts
   `DELEGATED_SESSION_TTL_SECONDS` (24h).
 - **Every token minted from it** carries `act: { sub: <bot client id> }` and
-  `sid`, and lives `DELEGATED_JWT_TTL_SECONDS` (300s).
+  `sid`, and lives `DELEGATED_JWT_TTL_SECONDS` (300s). Both are this service's
+  own stamp, read back by `/sign`; discovery does not advertise them.
 - **`/sign`, `/nip44/*` and `/directory/*` re-check the delegation on every
-  call.** A revoke, a retired bot or a disabled credential answers the very next
-  request with `401 That delegation has ended` (`sign.refused`,
-  `delegation_ended`), not when the token expires.
+  call.** A revoke, a retired bot, a disabled credential or a bot taken off
+  `DEVELOPER_BOT_CLIENT_IDS` answers the very next request with
+  `401 That delegation has ended` (`sign.refused`, `delegation_ended` or
+  `not_a_developer_bot`), not when the token expires.
 - `/sign` replaces any `client` tag with `["client", "<bot-client-id>-as-<owner>"]`.
   `sign.granted`, `token.*` and `authorize.issue` rows carry `detail.delegate`.
 

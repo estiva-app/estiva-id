@@ -53,7 +53,7 @@ import { recordAudit } from '../../domain/audit.js'
 import { checkDelegation, withDelegateTag } from '../../domain/delegation.js'
 import { verifyToken } from '../../domain/jwt.js'
 import { findSignerByPubkey, withUserSecretKey } from '../../domain/keys.js'
-import { evaluateDelegatedSignPolicy, evaluateSignPolicy } from '../../domain/policy.js'
+import { evaluateSignPolicy } from '../../domain/policy.js'
 import { badRequest, forbidden, policyViolation, unauthenticated } from '../../errors.js'
 import { signEvent } from '../../nostr/keys.js'
 import type { AppEnv } from '../app.js'
@@ -185,14 +185,15 @@ export function signRoutes(): Hono<AppEnv> {
       content: parsed.data.event.content,
     }
 
-    const appDecision = evaluateSignPolicy(
+    // A developer's bot signed in as its person signs whatever the person's
+    // app could: running the workspace included.
+    // why: https://github.com/estiva-app/estiva-docs/blob/main/decisions/a-sign-in-held-by-an-agent-as-its-person-is-a-developers-test-tool.md
+    const decision = evaluateSignPolicy(
       unsigned,
       app,
       cfg.SIGN_NIP98_ALLOWED_URL_PREFIXES,
       cfg.SIGN_RELAY_AUTH_ALLOWED_URLS,
     )
-    const decision =
-      appDecision.allowed && delegate ? evaluateDelegatedSignPolicy(unsigned) : appDecision
     if (!decision.allowed) {
       // "Done when: an app asking to sign a kind outside its list is refused,
       // and the refusal is logged."
