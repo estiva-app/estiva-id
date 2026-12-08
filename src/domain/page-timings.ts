@@ -244,7 +244,10 @@ function openKind(timing: PageTiming): { open?: 'in-app' | 'nothing-kept' | 'new
 
 function measurementsOf(timing: PageTiming) {
   const measurements: Record<string, { value: number; unit: 'millisecond' }> = {}
-  for (const [field, name] of Object.entries(MEASUREMENTS) as [keyof typeof MEASUREMENTS, string][]) {
+  for (const [field, name] of Object.entries(MEASUREMENTS) as [
+    keyof typeof MEASUREMENTS,
+    string,
+  ][]) {
     const value = timing[field]
     if (value !== undefined) measurements[name] = { value, unit: 'millisecond' }
   }
@@ -261,7 +264,10 @@ function measurementsOf(timing: PageTiming) {
  */
 function spentOf(timing: PageTiming) {
   const data: Record<string, number> = {}
-  for (const [field, name] of Object.entries({ ...SPENT_FIELDS, ...ASK_FIELDS }) as [SpentField | AskField, string][]) {
+  for (const [field, name] of Object.entries({ ...SPENT_FIELDS, ...ASK_FIELDS }) as [
+    SpentField | AskField,
+    string,
+  ][]) {
     const value = timing[field]
     if (value !== undefined) data[name] = value
   }
