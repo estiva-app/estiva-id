@@ -234,6 +234,12 @@ export function deviceRoutes(): Hono<AppEnv> {
       parsed.data.clientSecret,
     )
     if (!credential) throw unauthenticated('invalid_client')
+    // Taken off the deployment's list since it asked: it collects nothing.
+    if (!isDeveloperBot(credential.clientId)) {
+      throw forbidden('Only a developer’s test bot can be signed in as its person', {
+        reason: 'not_a_developer_bot',
+      })
+    }
 
     const result = await pollDeviceRequest({
       deviceCode: parsed.data.deviceCode,

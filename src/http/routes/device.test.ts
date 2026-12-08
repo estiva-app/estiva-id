@@ -283,6 +283,38 @@ describe('the device flow', () => {
     expect(response.status).toBe(400)
   })
 
+  it('mints and renews no token once the deployment no longer names the bot', async () => {
+    const delegated = await delegatedCookie(bot, miky)
+    const first = await (await peekToken(delegated.cookie)).exchange()
+    expect(first.status).toBe(200)
+    const { refresh_token } = (await first.json()) as { refresh_token: string }
+    const { exchange } = await peekToken(delegated.cookie)
+
+    process.env.DEVELOPER_BOT_CLIENT_IDS = ''
+    resetConfigForTests()
+
+    expect((await exchange()).status).toBe(400)
+    const renewed = await requestToken(app, {
+      grant_type: 'refresh_token',
+      refresh_token,
+      client_id: PEEK,
+    })
+    expect(renewed.status).toBe(400)
+  })
+
+  it('lets a bot taken off the list collect nothing it asked for before', async () => {
+    const started = await startRequest(bot.clientId, bot.secret)
+    expect((await approve(started.body.user_code, miky.device)).status).toBe(200)
+    process.env.DEVELOPER_BOT_CLIENT_IDS = ''
+    resetConfigForTests()
+    await query('update device_authorizations set last_polled_at = null')
+    const collected = await poll(started.body.device_code, bot.clientId, bot.secret)
+    expect(collected.status).toBe(403)
+    expect(
+      (await query('select 1 from sessions where delegate_client_id is not null')).rows,
+    ).toHaveLength(0)
+  })
+
   it('reaches app sign-in only — not the account or admin surface', async () => {
     const { cookie } = await delegatedCookie(bot, miky)
     for (const path of ['/me/profile', '/me/credentials', '/me/delegations', '/admin/people']) {

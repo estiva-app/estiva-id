@@ -37,6 +37,7 @@ import { findAppPolicy } from '../../domain/apps.js'
 import { ownerAttestation } from '../../domain/attestation.js'
 import { recordAudit } from '../../domain/audit.js'
 import { redeemAuthorizationCode } from '../../domain/authorization.js'
+import { isDeveloperBot } from '../../domain/delegation.js'
 import { type TokenDelegate, discoveryDocument, issueToken, publicJwks } from '../../domain/jwt.js'
 import { getActivePubkey } from '../../domain/keys.js'
 import { issueRefreshToken, redeemRefreshToken } from '../../domain/refresh.js'
@@ -424,14 +425,17 @@ export function tokenRoutes(): Hono<AppEnv> {
       and a delegation revoked in the minute since `/authorize` ends here.
     */
     const approving = redemption.sessionId ? await findSessionById(redemption.sessionId) : undefined
-    if (approving?.delegate && !approving.live) {
+    if (approving?.delegate && (!approving.live || !isDeveloperBot(approving.delegate.clientId))) {
       await recordAudit({
         actorType: 'app',
         actorUserId: redemption.userId,
         actorClientId: app.clientId,
         action: 'token.exchange',
         outcome: 'refused',
-        detail: { reason: 'delegation_ended', delegate: approving.delegate.clientId },
+        detail: {
+          reason: approving.live ? 'not_a_developer_bot' : 'delegation_ended',
+          delegate: approving.delegate.clientId,
+        },
         requestId: c.get('requestId'),
       })
       throw grantRefused()
@@ -538,7 +542,10 @@ export function tokenRoutes(): Hono<AppEnv> {
     // `redeemRefreshToken` checked the session a moment ago; checked again,
     // because a delegation revoked in between must not refresh without `act`.
     const session = await findSessionById(redemption.sessionId)
-    if (session?.delegate && !session.live) throw grantRefused()
+    // And a bot the deployment no longer names as a developer's renews nothing.
+    if (session?.delegate && (!session.live || !isDeveloperBot(session.delegate.clientId))) {
+      throw grantRefused()
+    }
     const delegate = session ? tokenDelegate(session) : undefined
 
     // Accepted: the renewal is a use, and the sign-in's 7-day idle end moves forward.
