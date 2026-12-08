@@ -38,13 +38,15 @@ const READIES: ReadonlySet<string> = new Set<OpenReady>([
 export const MAX_WAIT_MS = 60_000
 
 /** The steps of a page load a timing may carry, and the Sentry measurement each becomes. */
-const STEP_FIELDS = ['copyMs', 'askMs', 'answerMs'] as const
+// why: https://github.com/estiva-app/estiva-docs/blob/main/decisions/a-page-open-timing-also-carries-the-relays-last-answer-before-the-screen-was-current.md
+const STEP_FIELDS = ['copyMs', 'askMs', 'answerMs', 'lastMs'] as const
 type StepField = (typeof STEP_FIELDS)[number]
 const MEASUREMENTS: Record<'pictureMs' | StepField, string> = {
   pictureMs: 'picture',
   copyMs: 'copy',
   askMs: 'ask',
   answerMs: 'answer',
+  lastMs: 'last',
 }
 
 export interface PageTiming {
@@ -62,6 +64,8 @@ export interface PageTiming {
   askMs?: number
   /** A page load: when the relay first answered. */
   answerMs?: number
+  /** A page load: when the relay's last answer before the page was ready arrived. */
+  lastMs?: number
   browser: Software
   pubkey: string
   account: AccountKind
