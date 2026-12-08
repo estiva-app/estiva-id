@@ -183,6 +183,18 @@ describe('POST /timing', () => {
     }
   })
 
+  it('sends no steps for an open inside the app, even when the browser sent some', async () => {
+    await send(personToken, {
+      ...timing(),
+      how: 'in-app',
+      waitMs: 2400,
+      copyMs: 600,
+      askMs: 700,
+      answerMs: 1500,
+    })
+    expect(sentEvent().measurements).toBeUndefined()
+  })
+
   it('sends no picture number when the browser sent none', async () => {
     await send(personToken, timing())
     expect(sentEvent().measurements).toBeUndefined()

@@ -95,7 +95,8 @@ export function rebuildTiming(
   // A page load's steps, each optional and built the same way: a whole number within the wait, or left out.
   // why: https://github.com/estiva-app/estiva-docs/blob/main/decisions/a-page-open-timing-also-carries-when-the-copy-was-read-and-the-relay-asked-and-answered.md
   const steps: Partial<Record<StepField, number>> = {}
-  for (const field of STEP_FIELDS) {
+  // Only the open the page loaded with has steps: a click inside the app sends none.
+  for (const field of how === 'in-app' ? [] : STEP_FIELDS) {
     const value = input[field]
     if (typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= waitMs)
       steps[field] = value
