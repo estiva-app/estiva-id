@@ -73,6 +73,7 @@ export type PolicyRefusalReason =
   | 'nip98_url_not_allowed'
   | 'relay_auth_missing_relay'
   | 'relay_auth_relay_not_allowed'
+  | 'delegate_runs_no_workspace'
 
 export type PolicyDecision =
   | { allowed: true }
@@ -177,6 +178,39 @@ export function evaluateSignPolicy(
     }
   }
 
+  return { allowed: true }
+}
+
+/** The relay's workspace-admin commands: add, remove, change role, workspace icon. */
+const WORKSPACE_ADMIN_KINDS: readonly number[] = [9030, 9031, 9032, 9033]
+/** The relay's HTTP routes that admit people or read the roster's roles. */
+const WORKSPACE_ADMIN_PATHS: readonly string[] = ['/api/invites', '/api/members']
+
+/**
+ * What a bot signing as its person (a delegated session, PER-22) may never
+ * have signed: running the workspace stays the person's own, so no
+ * workspace-admin command and no NIP-98 to the relay's invite or member
+ * routes. Checked on top of {@link evaluateSignPolicy}, never instead of it.
+ *
+ * why: https://github.com/estiva-app/estiva-docs/blob/main/decisions/a-persons-agent-is-in-the-company-through-its-person-and-holds-no-workspace-role.md
+ */
+export function evaluateDelegatedSignPolicy(event: UnsignedEvent): PolicyDecision {
+  const refusal = refuse(
+    'delegate_runs_no_workspace',
+    "Running the workspace stays the person's own; a delegated session cannot sign it",
+  )
+  if (WORKSPACE_ADMIN_KINDS.includes(event.kind)) return refusal
+  if (event.kind === KIND_HTTP_AUTH) {
+    let path: string
+    try {
+      path = new URL(tagValue(event, 'u') ?? '').pathname.replace(/\/+$/, '')
+    } catch {
+      return { allowed: true } // no URL: evaluateSignPolicy refuses it
+    }
+    if (WORKSPACE_ADMIN_PATHS.some((p) => path === p || path.startsWith(`${p}/`))) {
+      return refusal
+    }
+  }
   return { allowed: true }
 }
 

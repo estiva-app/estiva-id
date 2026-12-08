@@ -6,7 +6,12 @@
  */
 import { describe, expect, it } from 'vitest'
 import type { UnsignedEvent } from '../nostr/event.js'
-import { type AppPolicy, evaluateEncryptionPolicy, evaluateSignPolicy } from './policy.js'
+import {
+  type AppPolicy,
+  evaluateDelegatedSignPolicy,
+  evaluateEncryptionPolicy,
+  evaluateSignPolicy,
+} from './policy.js'
 
 const RELAY = 'https://relay.estiva.test/'
 const RELAY_WS = 'wss://relay.estiva.test'
@@ -306,5 +311,42 @@ describe('the encryption gate (CRO-1)', () => {
     // nothing, so an app with an empty list is still allowed here — stated as a
     // test because reading `allowedKinds` would be the natural wrong instinct.
     expect(evaluateEncryptionPolicy({ ...PEEK, allowedKinds: [] }).allowed).toBe(true)
+  })
+})
+
+describe('a delegated session runs no part of the workspace (CLAU-4)', () => {
+  const RELAY = 'https://estiva.estiva.app'
+  const http = (path: string) =>
+    event(27235, [
+      ['u', `${RELAY}${path}`],
+      ['method', 'POST'],
+    ])
+
+  it.each([
+    ['adds a person to the company', event(9030, [['p', 'a'.repeat(64)]])],
+    ['removes a person', event(9031, [['p', 'a'.repeat(64)]])],
+    [
+      'changes a role',
+      event(9032, [
+        ['p', 'a'.repeat(64)],
+        ['role', 'admin'],
+      ]),
+    ],
+    ['sets the workspace icon', event(9033)],
+    ['creates an invite link', http('/api/invites')],
+    ['reads a member role', http(`/api/members/${'a'.repeat(64)}`)],
+  ])('refuses a bot that %s as its person', (_case, e) => {
+    expect(evaluateDelegatedSignPolicy(e)).toMatchObject({
+      allowed: false,
+      reason: 'delegate_runs_no_workspace',
+    })
+  })
+
+  it.each([
+    ['a message', event(9)],
+    ['a relay read', http('/query')],
+    ['a path that only starts with the same letters', http('/api/invitesx')],
+  ])('still signs %s', (_case, e) => {
+    expect(evaluateDelegatedSignPolicy(e).allowed).toBe(true)
   })
 })
