@@ -37,6 +37,16 @@ const READIES: ReadonlySet<string> = new Set<OpenReady>([
 /** The browser gives up at a minute; anything longer is not one of ours. */
 export const MAX_WAIT_MS = 60_000
 
+/** The steps of a page load a timing may carry, and the Sentry measurement each becomes. */
+const STEP_FIELDS = ['copyMs', 'askMs', 'answerMs'] as const
+type StepField = (typeof STEP_FIELDS)[number]
+const MEASUREMENTS: Record<'pictureMs' | StepField, string> = {
+  pictureMs: 'picture',
+  copyMs: 'copy',
+  askMs: 'ask',
+  answerMs: 'answer',
+}
+
 export interface PageTiming {
   app: string
   release: string
@@ -46,6 +56,12 @@ export interface PageTiming {
   ready: OpenReady
   /** Peek: when the page load's saved picture showed, from the same start as the wait. A second number, never the wait (Miky, 19 Nov). */
   pictureMs?: number
+  /** A page load: when it had read its copy on the device. */
+  copyMs?: number
+  /** A page load: when it first asked the relay. */
+  askMs?: number
+  /** A page load: when the relay first answered. */
+  answerMs?: number
   browser: Software
   pubkey: string
   account: AccountKind
@@ -76,8 +92,18 @@ export function rebuildTiming(
     pictureMs <= waitMs
       ? { pictureMs }
       : {}
+  // A page load's steps, each optional and built the same way: a whole number within the wait, or left out.
+  // why: https://github.com/estiva-app/estiva-docs/blob/main/decisions/a-page-open-timing-also-carries-when-the-copy-was-read-and-the-relay-asked-and-answered.md
+  const steps: Partial<Record<StepField, number>> = {}
+  // Only the open the page loaded with has steps: a click inside the app sends none.
+  for (const field of how === 'in-app' ? [] : STEP_FIELDS) {
+    const value = input[field]
+    if (typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= waitMs)
+      steps[field] = value
+  }
   return {
     ...picture,
+    ...steps,
     app: known.app,
     release:
       typeof input.release === 'string' && RELEASE.test(input.release) ? input.release : 'unknown',
@@ -136,10 +162,20 @@ export function sentryTransaction(timing: PageTiming, eventId: string, now: numb
       },
     },
     spans: [],
-    ...(timing.pictureMs !== undefined
-      ? { measurements: { picture: { value: timing.pictureMs, unit: 'millisecond' } } }
-      : {}),
+    ...measurementsOf(timing),
   }
+}
+
+function measurementsOf(timing: PageTiming) {
+  const measurements: Record<string, { value: number; unit: 'millisecond' }> = {}
+  for (const [field, name] of Object.entries(MEASUREMENTS) as [
+    keyof typeof MEASUREMENTS,
+    string,
+  ][]) {
+    const value = timing[field]
+    if (value !== undefined) measurements[name] = { value, unit: 'millisecond' }
+  }
+  return Object.keys(measurements).length ? { measurements } : {}
 }
 
 /** Sends the timing to Sentry's envelope endpoint. Returns whether Sentry took it. */

@@ -147,6 +147,54 @@ describe('POST /timing', () => {
     }
   })
 
+  it('sends a page load’s steps (copy read, first ask, first answer) as measurements beside the wait', async () => {
+    await send(personToken, {
+      ...timing(),
+      waitMs: 2400,
+      pictureMs: 900,
+      copyMs: 600,
+      askMs: 700,
+      answerMs: 1500,
+    })
+    expect(sentEvent().measurements).toEqual({
+      picture: { value: 900, unit: 'millisecond' },
+      copy: { value: 600, unit: 'millisecond' },
+      ask: { value: 700, unit: 'millisecond' },
+      answer: { value: 1500, unit: 'millisecond' },
+    })
+  })
+
+  it('leaves out a step that is not one of ours, keeps the others, and still sends the wait', async () => {
+    for (const bad of [-1, 1.5, 2401, '600', { value: 'plantedtitle' }]) {
+      sentry.mockClear()
+      expect(
+        (
+          await send(personToken, {
+            ...timing(),
+            waitMs: 2400,
+            copyMs: bad,
+            askMs: bad,
+            answerMs: 1500,
+          })
+        ).status,
+      ).toBe(202)
+      expect(sentEvent().measurements).toEqual({ answer: { value: 1500, unit: 'millisecond' } })
+      expect(sentCalls()[0]?.body).not.toContain('plantedtitle')
+    }
+  })
+
+  it('sends no steps for an open inside the app, even when the browser sent some', async () => {
+    await send(personToken, {
+      ...timing(),
+      how: 'in-app',
+      waitMs: 2400,
+      copyMs: 600,
+      askMs: 700,
+      answerMs: 1500,
+    })
+    expect(sentEvent().measurements).toBeUndefined()
+  })
+
   it('sends no picture number when the browser sent none', async () => {
     await send(personToken, timing())
     expect(sentEvent().measurements).toBeUndefined()
