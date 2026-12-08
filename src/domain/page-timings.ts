@@ -37,7 +37,10 @@ const READIES: ReadonlySet<string> = new Set<OpenReady>([
 /** The browser gives up at a minute; anything longer is not one of ours. */
 export const MAX_WAIT_MS = 60_000
 
-/** The steps of a page load a timing may carry, and the Sentry measurement each becomes. */
+/**
+ * The steps of a page load a timing may carry, and the Sentry measurement each becomes. Sentry keeps at most ten
+ * custom measurements on a transaction and drops the rest unseen: anything more goes on the span (`spentOf`).
+ */
 // why: https://github.com/estiva-app/estiva-docs/blob/main/decisions/a-page-open-timing-also-carries-the-relays-last-answer-before-the-screen-was-current.md
 const STEP_FIELDS = ['copyMs', 'askMs', 'answerMs', 'lastMs'] as const
 type StepField = (typeof STEP_FIELDS)[number]
