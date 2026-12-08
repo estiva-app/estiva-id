@@ -164,6 +164,17 @@ describe('POST /timing', () => {
     })
   })
 
+  it('sends the relay’s last answer before the page was ready, and leaves out one past the wait', async () => {
+    await send(personToken, { ...timing(), waitMs: 2400, answerMs: 1500, lastMs: 2300 })
+    expect(sentEvent().measurements).toEqual({
+      answer: { value: 1500, unit: 'millisecond' },
+      last: { value: 2300, unit: 'millisecond' },
+    })
+    sentry.mockClear()
+    await send(personToken, { ...timing(), waitMs: 2400, lastMs: 2401 })
+    expect(sentEvent().measurements).toBeUndefined()
+  })
+
   it('leaves out a step that is not one of ours, keeps the others, and still sends the wait', async () => {
     for (const bad of [-1, 1.5, 2401, '600', { value: 'plantedtitle' }]) {
       sentry.mockClear()
