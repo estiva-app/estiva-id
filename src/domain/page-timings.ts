@@ -49,6 +49,27 @@ const MEASUREMENTS: Record<'pictureMs' | StepField, string> = {
   lastMs: 'last',
 }
 
+/**
+ * Where the wait went: six steps that add up to the wait, sent together or not
+ * at all, on page loads and moves inside the app alike; and the Sentry
+ * measurement each becomes.
+ * why: https://github.com/estiva-app/estiva-docs/blob/main/decisions/a-page-open-timing-also-carries-where-its-wait-went-and-a-move-inside-the-app-sends-it-too.md
+ */
+const SPENT_FIELDS = {
+  spentSignInMs: 'spent.sign_in',
+  spentCodeMs: 'spent.code',
+  spentCopyMs: 'spent.copy',
+  spentIdMs: 'spent.estiva_id',
+  spentRelayMs: 'spent.relay',
+  spentWorkMs: 'spent.work',
+} as const
+type SpentField = keyof typeof SPENT_FIELDS
+/** How many requests the open started to Estiva ID and to the relay. */
+const ASK_FIELDS = { idAsks: 'asks.estiva_id', relayAsks: 'asks.relay' } as const
+type AskField = keyof typeof ASK_FIELDS
+/** More requests than any open makes: a count past it is not one of ours. */
+export const MAX_ASKS = 100_000
+
 export interface PageTiming {
   app: string
   release: string
@@ -66,6 +87,16 @@ export interface PageTiming {
   answerMs?: number
   /** A page load: when the relay's last answer before the page was ready arrived. */
   lastMs?: number
+  spentSignInMs?: number
+  spentCodeMs?: number
+  spentCopyMs?: number
+  spentIdMs?: number
+  spentRelayMs?: number
+  spentWorkMs?: number
+  idAsks?: number
+  relayAsks?: number
+  /** A page load in an app that keeps a copy: whether it held anything before the open. */
+  kept?: boolean
   browser: Software
   pubkey: string
   account: AccountKind
@@ -105,9 +136,29 @@ export function rebuildTiming(
     if (typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= waitMs)
       steps[field] = value
   }
+  // Where the wait went: all six steps, each a whole number, adding up to the wait — or none of them.
+  const spent: Partial<Record<SpentField, number>> = {}
+  const fields = Object.keys(SPENT_FIELDS) as SpentField[]
+  const values = fields.map((field) => input[field])
+  if (
+    values.every((v): v is number => typeof v === 'number' && Number.isInteger(v) && v >= 0) &&
+    values.reduce((sum, v) => sum + v, 0) === waitMs
+  )
+    for (const [i, field] of fields.entries()) spent[field] = values[i] as number
+  const asks: Partial<Record<AskField, number>> = {}
+  for (const field of Object.keys(ASK_FIELDS) as AskField[]) {
+    const value = input[field]
+    if (typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= MAX_ASKS)
+      asks[field] = value
+  }
+  // Whether anything was kept belongs to a page load: a move inside the app keeps what the page already has.
+  const kept = how !== 'in-app' && typeof input.kept === 'boolean' ? { kept: input.kept } : {}
   return {
     ...picture,
     ...steps,
+    ...spent,
+    ...asks,
+    ...kept,
     app: known.app,
     release:
       typeof input.release === 'string' && RELEASE.test(input.release) ? input.release : 'unknown',
@@ -150,6 +201,7 @@ export function sentryTransaction(timing: PageTiming, eventId: string, now: numb
       account: timing.account,
       screen: timing.screen,
       how: timing.how,
+      ...openKind(timing),
       ready: timing.ready,
       browser: timing.browser.name,
     },
@@ -170,14 +222,34 @@ export function sentryTransaction(timing: PageTiming, eventId: string, now: numb
   }
 }
 
+/**
+ * The kind of open, only when it is known: a move inside the app; on a page
+ * load, nothing kept in this browser or a new tab or reload, from `kept`. Leaf
+ * keeps no copy of the workspace, so it has nothing to lack and every Leaf page
+ * load is a new tab or reload (the browser's cache of its code is not counted
+ * here). A page load from an app that keeps a copy but did not say whether it
+ * held anything carries no kind, so its first opens and new tabs are never
+ * mixed under one.
+ */
+function openKind(timing: PageTiming): { open?: 'in-app' | 'nothing-kept' | 'new-tab-or-reload' } {
+  if (timing.how === 'in-app') return { open: 'in-app' }
+  if (timing.kept === false) return { open: 'nothing-kept' }
+  if (timing.kept === true || timing.app === 'estiva-leaf') return { open: 'new-tab-or-reload' }
+  return {}
+}
+
 function measurementsOf(timing: PageTiming) {
-  const measurements: Record<string, { value: number; unit: 'millisecond' }> = {}
-  for (const [field, name] of Object.entries(MEASUREMENTS) as [
-    keyof typeof MEASUREMENTS,
+  const measurements: Record<string, { value: number; unit: 'millisecond' | 'none' }> = {}
+  for (const [field, name] of Object.entries({ ...MEASUREMENTS, ...SPENT_FIELDS }) as [
+    keyof typeof MEASUREMENTS | SpentField,
     string,
   ][]) {
     const value = timing[field]
     if (value !== undefined) measurements[name] = { value, unit: 'millisecond' }
+  }
+  for (const [field, name] of Object.entries(ASK_FIELDS) as [AskField, string][]) {
+    const value = timing[field]
+    if (value !== undefined) measurements[name] = { value, unit: 'none' }
   }
   return Object.keys(measurements).length ? { measurements } : {}
 }

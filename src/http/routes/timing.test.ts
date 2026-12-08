@@ -58,7 +58,7 @@ const sentEvent = () => JSON.parse(sentCalls()[0]?.body.split('\n')[2] ?? 'null'
 
 beforeAll(async () => {
   process.env.SENTRY_DSNS = `estiva-ship=${ERRORS_DSN},estiva-peek=${ERRORS_DSN}`
-  process.env.TIMINGS_DSNS = `estiva-ship=${TIMINGS_DSN}`
+  process.env.TIMINGS_DSNS = `estiva-ship=${TIMINGS_DSN},estiva-leaf=${TIMINGS_DSN}`
   resetConfigForTests()
   await prepareDatabase()
   app = createApp()
@@ -206,6 +206,94 @@ describe('POST /timing', () => {
     expect(sentEvent().measurements).toBeUndefined()
   })
 
+  // why: https://github.com/estiva-app/estiva-docs/blob/main/decisions/a-page-open-timing-also-carries-where-its-wait-went-and-a-move-inside-the-app-sends-it-too.md
+  const spent = {
+    spentSignInMs: 0,
+    spentCodeMs: 300,
+    spentCopyMs: 200,
+    spentIdMs: 800,
+    spentRelayMs: 250,
+    spentWorkMs: 450,
+  }
+
+  it('sends where the wait went — six steps adding up to it, the two counts — and the kind of open', async () => {
+    await send(personToken, {
+      ...timing(),
+      waitMs: 2000,
+      ...spent,
+      idAsks: 2,
+      relayAsks: 3,
+      kept: false,
+    })
+    const event = sentEvent()
+    expect(event.measurements).toEqual({
+      'spent.sign_in': { value: 0, unit: 'millisecond' },
+      'spent.code': { value: 300, unit: 'millisecond' },
+      'spent.copy': { value: 200, unit: 'millisecond' },
+      'spent.estiva_id': { value: 800, unit: 'millisecond' },
+      'spent.relay': { value: 250, unit: 'millisecond' },
+      'spent.work': { value: 450, unit: 'millisecond' },
+      'asks.estiva_id': { value: 2, unit: 'none' },
+      'asks.relay': { value: 3, unit: 'none' },
+    })
+    expect(event.tags.open).toBe('nothing-kept')
+  })
+
+  it('sends the steps of a move inside the app too, as a move, with nothing said about what was kept', async () => {
+    await send(personToken, {
+      ...timing(),
+      how: 'in-app',
+      waitMs: 2000,
+      ...spent,
+      idAsks: 2,
+      kept: true,
+    })
+    const event = sentEvent()
+    expect(event.measurements?.['spent.estiva_id']).toEqual({ value: 800, unit: 'millisecond' })
+    expect(event.measurements?.['asks.estiva_id']).toEqual({ value: 2, unit: 'none' })
+    expect(event.tags.open).toBe('in-app')
+  })
+
+  it('calls a page load that kept something a new tab or reload, and gives one that did not say no kind at all', async () => {
+    await send(personToken, { ...timing(), kept: true })
+    expect(sentEvent().tags.open).toBe('new-tab-or-reload')
+    sentry.mockClear()
+    await send(personToken, timing())
+    expect(sentEvent().tags.open).toBeUndefined()
+  })
+
+  it('calls every Leaf page load a new tab or reload, since Leaf keeps no copy to have or lack', async () => {
+    await query('update app_credentials set redirect_uris = $1 where client_id = $2', [
+      [`${ORIGIN}/auth/callback`],
+      'estiva-leaf',
+    ])
+    const leafToken = (await issueToken({ pubkey: personPubkey, clientId: 'estiva-leaf' })).token
+    await send(leafToken, { ...timing(), screen: 'document' })
+    expect(sentEvent().tags.open).toBe('new-tab-or-reload')
+  })
+
+  it('leaves out all six steps when they do not add up to the wait or one is not a whole number, and still sends the wait', async () => {
+    for (const bad of [
+      { ...spent, spentWorkMs: 451 },
+      { ...spent, spentIdMs: 799.5, spentWorkMs: 450.5 },
+      { ...spent, spentRelayMs: -250, spentWorkMs: 950 },
+      { ...spent, spentCopyMs: 'plantedtitle' },
+    ]) {
+      sentry.mockClear()
+      expect((await send(personToken, { ...timing(), waitMs: 2000, ...bad })).status).toBe(202)
+      expect(sentEvent().measurements).toBeUndefined()
+      expect(sentCalls()[0]?.body).not.toContain('plantedtitle')
+    }
+  })
+
+  it('leaves out a count that is not a whole number within reason, and a kept that is not yes or no', async () => {
+    await send(personToken, { ...timing(), idAsks: 2.5, relayAsks: 1e9, kept: 'plantedtitle' })
+    const event = sentEvent()
+    expect(event.measurements).toBeUndefined()
+    expect(event.tags.open).toBeUndefined()
+    expect(sentCalls()[0]?.body).not.toContain('plantedtitle')
+  })
+
   it('sends no picture number when the browser sent none', async () => {
     await send(personToken, timing())
     expect(sentEvent().measurements).toBeUndefined()
@@ -295,7 +383,8 @@ describe('POST /timing', () => {
     const ada = await send(personToken, timing())
     expect(ada.status).toBe(429)
     expect(sentry).toHaveBeenCalledTimes(1000)
-  })
+    // A thousand requests through the whole route, one after another: about 4 s alone, more on a busy runner.
+  }, 15_000)
 
   it('counts timings apart from error reports, so a day of opens never crowds out a crash', async () => {
     for (let i = 0; i < 300; i++) await send(personToken, timing())
