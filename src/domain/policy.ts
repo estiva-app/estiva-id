@@ -181,15 +181,23 @@ export function evaluateSignPolicy(
   return { allowed: true }
 }
 
-/** The relay's workspace-admin commands: add, remove, change role, workspace icon. */
-const WORKSPACE_ADMIN_KINDS: readonly number[] = [9030, 9031, 9032, 9033]
-/** The relay's HTTP routes that admit people or read the roster's roles. */
-const WORKSPACE_ADMIN_PATHS: readonly string[] = ['/api/invites', '/api/members']
+/**
+ * What running the workspace signs: deleting a team (9008), admitting,
+ * removing and re-roling people and the workspace icon (9030–9033),
+ * archiving a person's identity (9035, 9036), and moderation (9040–9044).
+ */
+const WORKSPACE_ADMIN_KINDS: readonly number[] = [
+  9008, 9030, 9031, 9032, 9033, 9035, 9036, 9040, 9041, 9042, 9043, 9044,
+]
+/** Creating an invite link. Claiming one (`/api/invites/claim`) is the joiner's own route. */
+const WORKSPACE_ADMIN_EXACT_PATHS: readonly string[] = ['/api/invites']
+/** Reading the roster's roles, and the moderation reports and audit. */
+const WORKSPACE_ADMIN_PATH_PREFIXES: readonly string[] = ['/api/members', '/moderation']
 
 /**
  * What a bot signing as its person (a delegated session, PER-22) may never
- * have signed: running the workspace stays the person's own, so no
- * workspace-admin command and no NIP-98 to the relay's invite or member
+ * have signed: running the workspace stays the person's own, so none of the
+ * commands above and no NIP-98 to the relay's invite, member or moderation
  * routes. Checked on top of {@link evaluateSignPolicy}, never instead of it.
  *
  * why: https://github.com/estiva-app/estiva-docs/blob/main/decisions/a-persons-agent-is-in-the-company-through-its-person-and-holds-no-workspace-role.md
@@ -207,7 +215,10 @@ export function evaluateDelegatedSignPolicy(event: UnsignedEvent): PolicyDecisio
     } catch {
       return { allowed: true } // no URL: evaluateSignPolicy refuses it
     }
-    if (WORKSPACE_ADMIN_PATHS.some((p) => path === p || path.startsWith(`${p}/`))) {
+    if (
+      WORKSPACE_ADMIN_EXACT_PATHS.includes(path) ||
+      WORKSPACE_ADMIN_PATH_PREFIXES.some((p) => path === p || path.startsWith(`${p}/`))
+    ) {
       return refusal
     }
   }

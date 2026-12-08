@@ -335,6 +335,12 @@ describe('a delegated session runs no part of the workspace (CLAU-4)', () => {
     ['sets the workspace icon', event(9033)],
     ['creates an invite link', http('/api/invites')],
     ['reads a member role', http(`/api/members/${'a'.repeat(64)}`)],
+    ['deletes a team', event(9008, [['h', 'team']])],
+    ['archives a person', event(9035, [['p', 'a'.repeat(64)]])],
+    ['bans a person', event(9040, [['p', 'a'.repeat(64)]])],
+    ['times a person out', event(9042, [['p', 'a'.repeat(64)]])],
+    ['resolves a report', event(9044)],
+    ['reads the moderation reports', http('/moderation/reports')],
   ])('refuses a bot that %s as its person', (_case, e) => {
     expect(evaluateDelegatedSignPolicy(e)).toMatchObject({
       allowed: false,
@@ -346,6 +352,8 @@ describe('a delegated session runs no part of the workspace (CLAU-4)', () => {
     ['a message', event(9)],
     ['a relay read', http('/query')],
     ['a path that only starts with the same letters', http('/api/invitesx')],
+    ['its own invite claim', http('/api/invites/claim')],
+    ['a team message delete', event(5)],
   ])('still signs %s', (_case, e) => {
     expect(evaluateDelegatedSignPolicy(e).allowed).toBe(true)
   })
