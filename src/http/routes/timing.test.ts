@@ -216,25 +216,33 @@ describe('POST /timing', () => {
     spentWorkMs: 450,
   }
 
-  it('sends where the wait went — six steps adding up to it, the two counts — and the kind of open', async () => {
+  it('sends where the wait went — six steps adding up to it, the two counts — and the kind of open, beside every moment of the load', async () => {
     await send(personToken, {
       ...timing(),
       waitMs: 2000,
+      pictureMs: 100,
+      copyMs: 500,
+      askMs: 600,
+      answerMs: 900,
+      lastMs: 1800,
       ...spent,
       idAsks: 2,
       relayAsks: 3,
       kept: false,
     })
     const event = sentEvent()
-    expect(event.measurements).toEqual({
-      'spent.sign_in': { value: 0, unit: 'millisecond' },
-      'spent.code': { value: 300, unit: 'millisecond' },
-      'spent.copy': { value: 200, unit: 'millisecond' },
-      'spent.estiva_id': { value: 800, unit: 'millisecond' },
-      'spent.relay': { value: 250, unit: 'millisecond' },
-      'spent.work': { value: 450, unit: 'millisecond' },
-      'asks.estiva_id': { value: 2, unit: 'none' },
-      'asks.relay': { value: 3, unit: 'none' },
+    // Sentry keeps ten custom measurements and drops the rest unseen: the five moments stay measurements, and where
+    // the wait went goes on the open's own span, where nothing is dropped (sign-in and work went missing on 8 Dec).
+    expect(Object.keys(event.measurements)).toEqual(['picture', 'copy', 'ask', 'answer', 'last'])
+    expect(event.contexts.trace.data).toEqual({
+      'spent.sign_in': 0,
+      'spent.code': 300,
+      'spent.copy': 200,
+      'spent.estiva_id': 800,
+      'spent.relay': 250,
+      'spent.work': 450,
+      'asks.estiva_id': 2,
+      'asks.relay': 3,
     })
     expect(event.tags.open).toBe('nothing-kept')
   })
@@ -249,8 +257,8 @@ describe('POST /timing', () => {
       kept: true,
     })
     const event = sentEvent()
-    expect(event.measurements?.['spent.estiva_id']).toEqual({ value: 800, unit: 'millisecond' })
-    expect(event.measurements?.['asks.estiva_id']).toEqual({ value: 2, unit: 'none' })
+    expect(event.contexts.trace.data?.['spent.estiva_id']).toBe(800)
+    expect(event.contexts.trace.data?.['asks.estiva_id']).toBe(2)
     expect(event.tags.open).toBe('in-app')
   })
 
@@ -282,6 +290,7 @@ describe('POST /timing', () => {
       sentry.mockClear()
       expect((await send(personToken, { ...timing(), waitMs: 2000, ...bad })).status).toBe(202)
       expect(sentEvent().measurements).toBeUndefined()
+      expect(sentEvent().contexts.trace.data).toBeUndefined()
       expect(sentCalls()[0]?.body).not.toContain('plantedtitle')
     }
   })
@@ -290,6 +299,7 @@ describe('POST /timing', () => {
     await send(personToken, { ...timing(), idAsks: 2.5, relayAsks: 1e9, kept: 'plantedtitle' })
     const event = sentEvent()
     expect(event.measurements).toBeUndefined()
+    expect(event.contexts.trace.data).toBeUndefined()
     expect(event.tags.open).toBeUndefined()
     expect(sentCalls()[0]?.body).not.toContain('plantedtitle')
   })
