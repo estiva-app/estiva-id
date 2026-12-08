@@ -37,7 +37,10 @@ const READIES: ReadonlySet<string> = new Set<OpenReady>([
 /** The browser gives up at a minute; anything longer is not one of ours. */
 export const MAX_WAIT_MS = 60_000
 
-/** The steps of a page load a timing may carry, and the Sentry measurement each becomes. */
+/**
+ * The steps of a page load a timing may carry, and the Sentry measurement each becomes. Sentry keeps at most ten
+ * custom measurements on a transaction and drops the rest unseen: anything more goes on the span (`spentOf`).
+ */
 // why: https://github.com/estiva-app/estiva-docs/blob/main/decisions/a-page-open-timing-also-carries-the-relays-last-answer-before-the-screen-was-current.md
 const STEP_FIELDS = ['copyMs', 'askMs', 'answerMs', 'lastMs'] as const
 type StepField = (typeof STEP_FIELDS)[number]
@@ -211,6 +214,7 @@ export function sentryTransaction(timing: PageTiming, eventId: string, now: numb
         span_id: randomBytes(8).toString('hex'),
         op: 'page.open',
         status: 'ok',
+        ...spentOf(timing),
       },
       browser: {
         name: timing.browser.name,
@@ -239,19 +243,35 @@ function openKind(timing: PageTiming): { open?: 'in-app' | 'nothing-kept' | 'new
 }
 
 function measurementsOf(timing: PageTiming) {
-  const measurements: Record<string, { value: number; unit: 'millisecond' | 'none' }> = {}
-  for (const [field, name] of Object.entries({ ...MEASUREMENTS, ...SPENT_FIELDS }) as [
-    keyof typeof MEASUREMENTS | SpentField,
+  const measurements: Record<string, { value: number; unit: 'millisecond' }> = {}
+  for (const [field, name] of Object.entries(MEASUREMENTS) as [
+    keyof typeof MEASUREMENTS,
     string,
   ][]) {
     const value = timing[field]
     if (value !== undefined) measurements[name] = { value, unit: 'millisecond' }
   }
-  for (const [field, name] of Object.entries(ASK_FIELDS) as [AskField, string][]) {
-    const value = timing[field]
-    if (value !== undefined) measurements[name] = { value, unit: 'none' }
-  }
   return Object.keys(measurements).length ? { measurements } : {}
+}
+
+/**
+ * Where the wait went and the two counts, as numbers on the open's own span
+ * (`contexts.trace.data`), not measurements: Sentry keeps at most ten custom
+ * measurements on a transaction and drops the rest without a word, and a page
+ * load already has five. On production on 8 Dec, sign-in and work, the last
+ * two in name order, never arrived. Sentry reads each as a number attribute,
+ * `spent.work` and the rest, the same way it reads a measurement.
+ */
+function spentOf(timing: PageTiming) {
+  const data: Record<string, number> = {}
+  for (const [field, name] of Object.entries({ ...SPENT_FIELDS, ...ASK_FIELDS }) as [
+    SpentField | AskField,
+    string,
+  ][]) {
+    const value = timing[field]
+    if (value !== undefined) data[name] = value
+  }
+  return Object.keys(data).length ? { data } : {}
 }
 
 /** Sends the timing to Sentry's envelope endpoint. Returns whether Sentry took it. */
