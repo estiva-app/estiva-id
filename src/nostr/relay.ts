@@ -8,6 +8,7 @@
  */
 import { config } from '../config.js'
 import type { SignedEvent } from './event.js'
+import type { AuthTag } from './nip-oa.js'
 import { authorizationHeader } from './nip98.js'
 
 /** Where to publish. Publishing is OFF unless this is set — that is the flag. */
@@ -37,7 +38,15 @@ export interface PublishResult {
 export async function publishEvent(
   event: SignedEvent,
   secretKey: Buffer,
-  options: { signal?: AbortSignal } = {},
+  options: {
+    signal?: AbortSignal
+    /**
+     * The signer's owner's NIP-OA tag, sent as `x-auth-tag`. A person's agent
+     * is not on the relay's member list (CLAU-4); the relay admits it through
+     * its owner only when the request shows this tag, and records that owner.
+     */
+    ownerTag?: AuthTag
+  } = {},
 ): Promise<PublishResult> {
   const base = relayBridgeUrl()
   if (!base) throw new Error('RELAY_BRIDGE_URL is not set')
@@ -51,6 +60,7 @@ export async function publishEvent(
       'content-type': 'application/json',
       // Rebuilt per call, and unique per call — see nip98.ts on the nonce.
       authorization: authorizationHeader({ secretKey, url, method: 'POST', body }),
+      ...(options.ownerTag ? { 'x-auth-tag': JSON.stringify(options.ownerTag) } : {}),
     },
     body,
     signal: options.signal,

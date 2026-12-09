@@ -232,7 +232,15 @@ export async function publishProfile(
         buildProfile(pubkey, Math.floor(Date.now() / 1000), fields, ownerTag ? [ownerTag] : []),
         secretKey,
       )
-      return { pubkey, ...(await publishEvent(event, secretKey)) }
+      /*
+        The same tag goes in the header: the relay admits a person's agent,
+        which has no entry on its member list, only through its owner's tag.
+        why: https://github.com/estiva-app/estiva-docs/blob/main/decisions/a-persons-agent-is-in-the-company-through-its-person-and-holds-no-workspace-role.md
+      */
+      return {
+        pubkey,
+        ...(await publishEvent(event, secretKey, ownerTag ? { ownerTag } : {})),
+      }
     })
 
     await recordAudit({

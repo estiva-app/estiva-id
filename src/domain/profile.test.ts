@@ -24,15 +24,21 @@ const HOST = 'estiva.estiva.app'
 
 /** Captures what would have gone to the relay, and answers as the relay does. */
 function stubRelay(response: { status?: number; body: unknown }) {
-  const calls: { url: string; body: Record<string, unknown>; authorization: string | undefined }[] =
-    []
+  const calls: {
+    url: string
+    body: Record<string, unknown>
+    authorization: string | undefined
+    authTag: string | undefined
+  }[] = []
   vi.stubGlobal(
     'fetch',
     vi.fn(async (url: string, init: RequestInit) => {
+      const headers = init.headers as Record<string, string>
       calls.push({
         url,
         body: JSON.parse(init.body as string),
-        authorization: (init.headers as Record<string, string>).authorization,
+        authorization: headers.authorization,
+        authTag: headers['x-auth-tag'],
       })
       return new Response(JSON.stringify(response.body), { status: response.status ?? 200 })
     }),
@@ -201,6 +207,34 @@ describe('publishProfile', () => {
     expect(verifyAuthTag(auth[0], owned_.pubkey)).toBe(ada.pubkey)
     expect(unowned_.tags).toEqual([])
     expect(person_.tags).toEqual([])
+  })
+
+  /**
+   * e889e045. A person's agent has no entry on the relay's member list
+   * (CLAU-4), and the relay's HTTP door admits it through its owner only when
+   * the request carries the owner's tag as `x-auth-tag`. Without it every
+   * rename of an agent was refused `relay_membership_required`.
+   */
+  it("sends the owner's tag as x-auth-tag on an owned agent's publish, and no header for anyone else", async () => {
+    const owned = await createUserWithKey({
+      displayName: 'Claude (steered by Ada)',
+      kind: 'role',
+      ownerUserId: ada.id,
+    })
+    const unowned = await createUserWithKey({ displayName: 'Relay Operator', kind: 'role' })
+    const calls = stubRelay({ body: { accepted: true, event_id: 'abc' } })
+
+    await publishProfile(owned.id)
+    await publishProfile(unowned.id)
+    await publishProfile(ada.id)
+
+    const [ownedCall, unownedCall, personCall] = calls
+    const event = ownedCall?.body as { pubkey: string; tags: string[][] }
+    const header = JSON.parse(ownedCall?.authTag ?? 'null') as string[]
+    expect(header).toEqual(event.tags.find((t) => t[0] === 'auth'))
+    expect(verifyAuthTag(header, event.pubkey)).toBe(ada.pubkey)
+    expect(unownedCall?.authTag).toBeUndefined()
+    expect(personCall?.authTag).toBeUndefined()
   })
 
   /**
