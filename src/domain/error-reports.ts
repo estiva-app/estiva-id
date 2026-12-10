@@ -498,6 +498,15 @@ export async function sendToSentry(
   dsn: string,
   now = Date.now(),
 ): Promise<{ sent: boolean; status?: number; eventId: string }> {
+  return sendEventToSentry((eventId) => sentryEvent(report, eventId, now), dsn, now)
+}
+
+/** Sends any event this server built to Sentry's envelope endpoint. */
+export async function sendEventToSentry(
+  build: (eventId: string) => object,
+  dsn: string,
+  now = Date.now(),
+): Promise<{ sent: boolean; status?: number; eventId: string }> {
   const eventId = randomBytes(16).toString('hex')
   const target = parseDsn(dsn)
   if (!target) return { sent: false, eventId }
@@ -505,7 +514,7 @@ export async function sendToSentry(
   const body = [
     JSON.stringify({ event_id: eventId, sent_at: new Date(now).toISOString(), dsn: target.dsn }),
     JSON.stringify({ type: 'event' }),
-    JSON.stringify(sentryEvent(report, eventId, now)),
+    JSON.stringify(build(eventId)),
   ].join('\n')
 
   const response = await fetch(target.envelopeUrl, {

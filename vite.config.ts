@@ -13,6 +13,7 @@
  * that look like bugs in the passkey code.
  */
 import { execSync } from 'node:child_process'
+import { fileURLToPath } from 'node:url'
 import react from '@vitejs/plugin-react'
 import { defineConfig } from 'vite'
 
@@ -39,6 +40,7 @@ const API_PREFIXES = [
   '/token',
   '/sign',
   '/report',
+  '/key-test/',
   '/healthz',
   '/readyz',
   '/.well-known',
@@ -60,6 +62,14 @@ export default defineConfig({
     // the server.
     outDir: '../dist-web',
     emptyOutDir: true,
+    // The key test's signer frame (PEEKS-1) is a page of its own, served at
+    // `/key-test/frame` by the server.
+    rollupOptions: {
+      input: {
+        index: fileURLToPath(new URL('./web/index.html', import.meta.url)),
+        frame: fileURLToPath(new URL('./web/key-test-frame.html', import.meta.url)),
+      },
+    },
   },
   server: {
     port: 5173,

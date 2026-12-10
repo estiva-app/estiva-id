@@ -53,6 +53,15 @@ export function mountUi(app: Hono<AppEnv>): void {
   })
 }
 
+/** One built page beside the shell, such as the key test's frame; undefined when there is no build. */
+export async function readUiFile(name: string): Promise<string | undefined> {
+  try {
+    return await readFile(join(UI_ROOT, name), 'utf8')
+  } catch {
+    return undefined
+  }
+}
+
 /**
  * `serveStatic` resolves `root` relative to the process working directory, not
  * to this module. The container runs from `/app` and `dist-web` sits there, so

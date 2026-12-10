@@ -18,6 +18,7 @@ import { avatarRoutes } from './routes/avatar.js'
 import { deviceRoutes } from './routes/device.js'
 import { directoryRoutes } from './routes/directory.js'
 import { inviteRoutes } from './routes/invites.js'
+import { keyTestRoutes } from './routes/key-test.js'
 import { logoutRoutes } from './routes/logout.js'
 import { nip44Routes } from './routes/nip44.js'
 import { profileRoutes } from './routes/profile.js'
@@ -36,6 +37,8 @@ export interface AppEnv {
     session: Session
     /** Who a server error's report names, set by a route that has proven it (PROD-6). */
     reportAs: ServerErrorContext['as']
+    /** Set only by the key test's frame: the origins that may show it in a frame. */
+    frameAncestors: string[]
   }
 }
 
@@ -86,8 +89,19 @@ export function createApp(): Hono<AppEnv> {
     // reach this origin only by top-level navigation (SPEC §4.4), so nothing
     // legitimate frames it. Set after `next()` so error and static responses
     // carry it too; X-Frame-Options for browsers that ignore frame-ancestors.
-    c.res.headers.set('Content-Security-Policy', "frame-ancestors 'none'")
-    c.res.headers.set('X-Frame-Options', 'DENY')
+    // The one exception is the key test's signer frame (PEEKS-1), which the
+    // registered apps on this domain show inside theirs; it holds a throwaway key.
+    const ancestors = c.var.frameAncestors as string[] | undefined
+    if (ancestors) {
+      c.res.headers.set(
+        'Content-Security-Policy',
+        `frame-ancestors 'self' ${ancestors.join(' ')}`.trim(),
+      )
+      c.res.headers.delete('X-Frame-Options')
+    } else {
+      c.res.headers.set('Content-Security-Policy', "frame-ancestors 'none'")
+      c.res.headers.set('X-Frame-Options', 'DENY')
+    }
     log.info(
       {
         method: c.req.method,
@@ -133,6 +147,7 @@ export function createApp(): Hono<AppEnv> {
   app.route('/', signRoutes())
   app.route('/', reportRoutes())
   app.route('/', timingRoutes())
+  app.route('/', keyTestRoutes())
   app.route('/', nip44Routes())
   app.route('/', profileRoutes())
   app.route('/', avatarRoutes())

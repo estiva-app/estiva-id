@@ -6,7 +6,7 @@
  * they have lost. `/admin` is the other half, and answers a different question:
  * who is in this workspace, and is any of them half set up.
  */
-import { useCallback, useEffect, useState } from 'react'
+import { Suspense, lazy, useCallback, useEffect, useState } from 'react'
 import { AdminPeople, AdminPerson } from './AdminPeople'
 import { AuditLog } from './AuditLog'
 import { BotsCard } from './BotsCard'
@@ -16,6 +16,10 @@ import { PasskeysCard } from './PasskeysCard'
 import { ProfileCard } from './ProfileCard'
 import { SecurityCard } from './SecurityCard'
 import { SignIn } from './SignIn'
+
+// The key test (PEEKS-1) is opened a few times on purpose, so its crypto stays
+// out of the account page's bundle.
+const KeyTest = lazy(() => import('./keyTest/KeyTest').then((m) => ({ default: m.KeyTest })))
 import {
   ApiError,
   type Credential,
@@ -186,6 +190,14 @@ export function App() {
       Sign out
     </button>
   )
+
+  if (path === '/key-test') {
+    return (
+      <Suspense fallback={<div className="centered">Loading…</div>}>
+        <KeyTest />
+      </Suspense>
+    )
+  }
 
   if (path.startsWith('/admin')) {
     /*
