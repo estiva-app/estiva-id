@@ -120,7 +120,7 @@ export async function makeTestPasskey(): Promise<{
  * Keychain…): the maker's id in its authenticator data, bytes 37–52. Missing
  * where the browser does not hand the data out, or the maker hides it (zeros).
  */
-function aaguidOf(response: AuthenticatorAttestationResponse): string | undefined {
+export function aaguidOf(response: AuthenticatorAttestationResponse): string | undefined {
   const data = new Uint8Array(response.getAuthenticatorData?.() ?? new ArrayBuffer(0))
   if (data.length < 53) return undefined
   const hex = Array.from(data.slice(37, 53), (b) => b.toString(16).padStart(2, '0')).join('')

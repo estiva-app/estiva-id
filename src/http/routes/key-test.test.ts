@@ -76,6 +76,7 @@ beforeEach(async () => {
     transports: ['hybrid', 'internal'],
     backedUp: true,
     deviceType: 'multiDevice',
+    aaguid: 'd3452668-01fd-4c12-926c-83a4204853aa',
   })
   cookie = `${SESSION_COOKIE}=${(await createSession({ userId: ada.id })).token}`
   sentry = vi.fn(async () => new Response('{}', { status: 200 }))
@@ -139,8 +140,8 @@ describe('POST /key-test/result', () => {
     })
   })
 
-  it('says where a test passkey was stored, from its maker id: Windows Hello, not the password manager', async () => {
-    await send(
+  it('says where each passkey is stored: the person’s in the password manager, the test one in Windows Hello', async () => {
+    const response = await send(
       device({
         passkey: { credentialId: PHONE_PASSKEY, how: 'this-device', canLock: false },
         testPasskey: {
@@ -152,10 +153,76 @@ describe('POST /key-test/result', () => {
         },
       }),
     )
-    expect(sentEvents()[0].contexts.key_test.testPasskey).toMatchObject({
+    expect(response.status).toBe(202)
+    expect(sentEvents()).toHaveLength(1)
+    const sent = sentEvents()[0].contexts.key_test
+    expect(sent.passkey.storedIn).toBe('Microsoft Password Manager')
+    expect(sent.testPasskey).toMatchObject({
       aaguid: '6028b017-b1d4-4c02-b4b3-afcdafc96bb2',
       storedIn: 'Windows Hello',
     })
+  })
+
+  it('sends that a new test passkey refused the lock but answered without it (Windows Hello)', async () => {
+    const response = await send(
+      device({
+        passkey: {
+          credentialId: PHONE_PASSKEY,
+          how: 'this-device',
+          canLock: false,
+          lockRefused: true,
+        },
+        testPasskey: {
+          credentialId: 'dGVzdC1wYXNza2V5LWlkLTAwMDE',
+          prfEnabled: true,
+          canLock: false,
+          removed: false,
+          lockRefused: true,
+        },
+      }),
+    )
+    expect(response.status).toBe(202)
+    expect(sentEvents()[0].contexts.key_test.testPasskey).toMatchObject({
+      canLock: false,
+      lockRefused: true,
+    })
+  })
+
+  it('sends an error from tapping the new test passkey as its own stage', async () => {
+    const response = await send({
+      step: 'error',
+      stage: 'test-passkey-tap',
+      error: 'NotAllowedError',
+    })
+    expect(response.status).toBe(202)
+    expect(sentEvents()[0].contexts.key_test).toMatchObject({ stage: 'test-passkey-tap' })
+  })
+
+  it('drops a test passkey maker id that is not a plain id, so no text the page sends reaches Sentry', async () => {
+    for (const aaguid of [
+      'Windows Hello',
+      '6028B017-B1D4-4C02-B4B3-AFCDAFC96BB2',
+      '6028b017-b1d4',
+    ]) {
+      const response = await send(
+        device({
+          passkey: { credentialId: PHONE_PASSKEY, how: 'this-device', canLock: false },
+          testPasskey: {
+            credentialId: 'dGVzdC1wYXNza2V5LWlkLTAwMDE',
+            prfEnabled: true,
+            canLock: true,
+            removed: true,
+            aaguid,
+          },
+        }),
+      )
+      expect(response.status).toBe(202)
+    }
+    expect(sentEvents()).toHaveLength(3)
+    for (const event of sentEvents()) {
+      expect(event.contexts.key_test.testPasskey).not.toHaveProperty('aaguid')
+      expect(event.contexts.key_test.testPasskey.storedIn).toBeNull()
+    }
   })
 
   it('names a passkey by a short hash, never by its id', async () => {
