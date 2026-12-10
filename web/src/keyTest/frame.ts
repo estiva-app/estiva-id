@@ -5,8 +5,10 @@
  * As a signer (`?mode=signer`) it answers in Nostr's remote-signer words
  * (NIP-46 method names) over `postMessage`, so the page can time the hop a
  * real signer will add. As a check (`?check=<app>`) it says whether it still
- * holds what an earlier run stored, and on Peek it offers one passkey tap
- * inside the frame. It only ever holds a throwaway key.
+ * holds what an earlier run stored, and offers one passkey tap inside the
+ * frame: on Peek always, on Ship and Leaf where nothing was kept. A tap that
+ * works where nothing was kept stores this app's own copy. It only ever holds
+ * a throwaway key.
  */
 import { askPasskey, fingerprint, rpId } from './lock'
 import {
@@ -28,6 +30,8 @@ const STORE = 'estiva-key-test'
 interface Stored {
   sample: string
   savedAt: number
+  /** Stored by a tap inside an app, not shared from id.estiva.app. */
+  own?: boolean
 }
 
 let secretKey: Uint8Array | undefined
@@ -82,10 +86,11 @@ function lsGet(): Stored | undefined {
   }
 }
 
-async function store(): Promise<void> {
+async function store(own = false): Promise<void> {
   const value: Stored = {
     sample: bytesToHex(crypto.getRandomValues(new Uint8Array(32))),
     savedAt: Date.now(),
+    ...(own ? { own } : {}),
   }
   try {
     localStorage.setItem(STORE, JSON.stringify(value))
@@ -174,17 +179,25 @@ async function check(app: string, offerTap: boolean): Promise<void> {
   const fromIdb = await idbGet().catch(() => undefined)
   const savedAt = fromIdb?.savedAt ?? fromLs?.savedAt
   const daysAgo = savedAt ? Math.floor((Date.now() - savedAt) / 86_400_000) : undefined
-  const kept = { localStorage: fromLs !== undefined, indexedDb: fromIdb !== undefined, daysAgo }
+  const own = (fromIdb ?? fromLs)?.own === true
+  const kept = {
+    localStorage: fromLs !== undefined,
+    indexedDb: fromIdb !== undefined,
+    daysAgo,
+    ...(own ? { own } : {}),
+  }
+  const here = kept.indexedDb || kept.localStorage
+  // Peek always asks for the tap. Ship and Leaf ask only where nothing was
+  // kept (Safari keeps this frame's storage apart for each app), so the tap
+  // can leave this app its own copy for the re-check a week later.
+  const offersTap = offerTap && (app === 'peek' || !here)
   const signedIn = await post({ step: 'app-check', app, kept })
   const parent = parentOrigin()
-  parent && window.parent.postMessage({ keyTest: 'checked', app, kept, signedIn }, parent)
+  parent &&
+    window.parent.postMessage({ keyTest: 'checked', app, kept, signedIn, offersTap }, parent)
 
-  line(
-    kept.indexedDb || kept.localStorage
-      ? 'The test key is still here.'
-      : 'The test key is not here.',
-  )
-  if (!offerTap) return
+  line(here ? 'The test key is still here.' : 'The test key is not here.')
+  if (!offersTap) return
 
   const button = document.createElement('button')
   button.type = 'button'
@@ -196,12 +209,19 @@ async function check(app: string, offerTap: boolean): Promise<void> {
       outcome: 'works' | 'no-lock' | 'blocked' | 'failed'
       error?: string
       fingerprint?: string
+      stored?: boolean
     }
     try {
       const passkey = await askPasskey()
       tap = passkey.secret
         ? { outcome: 'works', fingerprint: fingerprint(passkey.secret) }
         : { outcome: 'no-lock' }
+      // Only where nothing was kept: storing again would reset how many days
+      // an earlier copy has lasted.
+      if (passkey.secret && !here) {
+        await store(true)
+        tap.stored = lsGet() !== undefined || (await idbGet().catch(() => undefined)) !== undefined
+      }
     } catch (error) {
       const name = error instanceof Error ? error.name : 'Error'
       // Windows Hello fails the whole prompt when asked to lock: an answer
@@ -222,7 +242,13 @@ async function check(app: string, offerTap: boolean): Promise<void> {
     await post({ step: 'app-tap', app, tap })
     parent && window.parent.postMessage({ keyTest: 'tapped', app, tap }, parent)
     button.remove()
-    line(tap.outcome === 'works' ? 'Your passkey works here.' : 'Your passkey did not work here.')
+    line(
+      tap.outcome !== 'works'
+        ? 'Your passkey did not work here.'
+        : tap.stored
+          ? 'Your passkey works here. This app now keeps its own copy.'
+          : 'Your passkey works here.',
+    )
   })
 }
 
