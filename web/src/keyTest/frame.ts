@@ -11,6 +11,7 @@
 import { askPasskey, fingerprint, rpId } from './lock'
 import {
   type EventTemplate,
+  bytesToHex,
   hexToBytes,
   nip44Decrypt,
   nip44Encrypt,
@@ -20,8 +21,12 @@ import {
 
 const STORE = 'estiva-key-test'
 
+/**
+ * What the check looks for: 32 random bytes, the size of a key, stored the way
+ * a device key would be. Not the key itself: the signer keeps that in memory.
+ */
 interface Stored {
-  secret: string
+  sample: string
   savedAt: number
 }
 
@@ -77,8 +82,11 @@ function lsGet(): Stored | undefined {
   }
 }
 
-async function store(secret: string): Promise<void> {
-  const value = { secret, savedAt: Date.now() }
+async function store(): Promise<void> {
+  const value: Stored = {
+    sample: bytesToHex(crypto.getRandomValues(new Uint8Array(32))),
+    savedAt: Date.now(),
+  }
   try {
     localStorage.setItem(STORE, JSON.stringify(value))
   } catch {
@@ -121,7 +129,7 @@ function serveSigner(): void {
       if (request.method === 'store_key') {
         // The test's own method: hand the frame its throwaway key.
         secretKey = hexToBytes(request.params[0] ?? '')
-        await store(request.params[0] ?? '')
+        await store()
         reply = { id: request.id, result: 'ack' }
       } else {
         reply = { id: request.id, result: answer(request) }
@@ -213,8 +221,5 @@ const app = params.get('check')
 if (app) {
   void check(app, params.get('tap') === '1')
 } else {
-  // A fresh signer starts with whatever an earlier run left, until told otherwise.
-  const kept = lsGet()
-  if (kept) secretKey = hexToBytes(kept.secret)
   serveSigner()
 }
