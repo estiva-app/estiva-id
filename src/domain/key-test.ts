@@ -183,8 +183,8 @@ export function passkeyRef(credentialId: string): string {
   return createHash('sha256').update(credentialId).digest('hex').slice(0, 8)
 }
 
+/** No nickname: it is free text the person typed, and a report never carries one. */
 export interface PasskeyRecord {
-  nickname: string | null
   deviceType: string | null
   backedUp: boolean
   transports: string[]
@@ -197,20 +197,18 @@ export async function findOwnPasskey(
   credentialId: string,
 ): Promise<PasskeyRecord | undefined> {
   const row = await queryOne<{
-    nickname: string | null
     device_type: string | null
     backed_up: boolean
     transports: string[]
     aaguid: string | null
   }>(
-    `select nickname, device_type, backed_up, transports, aaguid
+    `select device_type, backed_up, transports, aaguid
        from webauthn_credentials
       where user_id = $1 and credential_id = $2 and revoked_at is null`,
     [userId, Buffer.from(credentialId, 'base64url')],
   )
   return row
     ? {
-        nickname: row.nickname,
         deviceType: row.device_type,
         backedUp: row.backed_up,
         transports: row.transports,
@@ -251,7 +249,6 @@ export function readSystem(userAgent: string | undefined): string {
 
 export interface KeyTestSender {
   pubkey: string
-  name: string
   browser: Software
   system: string
 }
@@ -293,7 +290,8 @@ export function keyTestEvent(
     message: `key test: ${result.step}`,
     fingerprint: ['key-test', result.step],
     transaction: 'key-test',
-    user: { id: sender.pubkey, username: sender.name },
+    // By public key only, as the error-report and page-timing records allow.
+    user: { id: sender.pubkey },
     tags: {
       app: 'estiva-id-web',
       screen: 'key-test',

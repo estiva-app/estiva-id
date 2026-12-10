@@ -41,21 +41,38 @@ type Step =
   | { kind: 'failed'; text: string }
   | { kind: 'returned'; checks: AppCheck[] }
 
-async function save(body: Record<string, unknown>): Promise<void> {
-  await fetch('/key-test/result', {
-    method: 'POST',
-    credentials: 'same-origin',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(body),
-  }).catch(() => undefined)
+/** Whether the result was saved. */
+async function save(body: Record<string, unknown>): Promise<boolean> {
+  try {
+    const response = await fetch('/key-test/result', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    })
+    return response.ok
+  } catch {
+    return false
+  }
 }
 
+/** What went wrong is saved; the screen says what to do next. */
 function describe(error: unknown): string {
   if (error instanceof Error && error.name === 'NotAllowedError') {
-    return 'The passkey prompt was closed or timed out.'
+    return 'The passkey prompt closed. Try again.'
   }
-  return error instanceof Error ? `Something went wrong: ${error.message}` : 'Something went wrong.'
+  return "Couldn't finish the test. Try again."
 }
+
+const TAP_WORDS: Record<string, string> = {
+  works: 'works',
+  'no-lock': "works, but can't lock a key",
+  blocked: 'blocked by the browser',
+  failed: "didn't work",
+}
+
+const REMOVED = 'Your browser was asked to remove the test passkey.'
+const MAYBE_KEPT = 'If "Estiva key test" is still in your passwords, delete it.'
 
 function template(i: number): EventTemplate {
   return {
@@ -97,7 +114,10 @@ async function timeSigner(key: Uint8Array): Promise<Timings> {
     document.body.append(frame)
     // Messages sent before the frame's code runs are lost, so ask until it answers.
     const ready = await new Promise<number>((resolve, reject) => {
-      const give = setTimeout(() => reject(new Error('The signer frame never answered')), 15_000)
+      const give = setTimeout(() => {
+        clearInterval(ask)
+        reject(new Error('The signer frame never answered'))
+      }, 15_000)
       const ask = setInterval(() => {
         void call('ping').then(() => {
           clearInterval(ask)
@@ -158,31 +178,38 @@ export function KeyTest() {
   })
   const reported = useRef(false)
 
+  // Once per open, whatever the person taps meanwhile.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: reads the first step only
   useEffect(() => {
     if (reported.current) return
     reported.current = true
     if (step.kind === 'returned') {
-      void save({ step: 'hop', checks: step.checks })
+      // Saved only when Leaf, the last app, sent the person here: a link
+      // someone made up must not save results in their name. The frames save
+      // their own checks too; those are the ones the table trusts.
+      if (document.referrer.startsWith(`https://${APPS[APPS.length - 1]}.${rpId()}/`)) {
+        void save({ step: 'hop', checks: step.checks })
+      }
       window.history.replaceState({}, '', window.location.pathname)
       return
     }
-    // Before this run stores a new key: is what an earlier run stored still here?
+    // Before this run stores a new key: is what an earlier run stored still
+    // here? The frame saves its own answer, so tapping Start does not cut it off.
     const frame = document.createElement('iframe')
     frame.src = '/key-test/frame?check=id'
     frame.hidden = true
     document.body.append(frame)
-    const gone = setTimeout(() => frame.remove(), 10_000)
-    return () => {
-      clearTimeout(gone)
-      frame.remove()
-    }
-  }, [step])
+    setTimeout(() => frame.remove(), 10_000)
+  }, [])
 
   async function finish(device: Record<string, unknown>, verdict: string[], key = newSecretKey()) {
     setStep({ kind: 'working', text: 'Timing how fast this device signs…' })
     try {
       const timings = await timeSigner(key)
-      await save({ step: 'device', ...device, timings })
+      if (!(await save({ step: 'device', ...device, timings }))) {
+        setStep({ kind: 'failed', text: "Couldn't save the result. Try again." })
+        return
+      }
       setStep({
         kind: 'done',
         lines: [
@@ -191,7 +218,9 @@ export function KeyTest() {
         ],
       })
     } catch (error) {
-      await save({ step: 'error', stage: 'timing', error: (error as Error).message })
+      // A message is free text; keep the characters the allowed list takes.
+      const said = (error as Error).message.replace(/[^A-Za-z0-9 .:'_-]/g, '').slice(0, 80)
+      await save({ step: 'error', stage: 'timing', error: /^[A-Za-z]/.test(said) ? said : 'Error' })
       setStep({ kind: 'failed', text: describe(error) })
     }
   }
@@ -243,11 +272,30 @@ export function KeyTest() {
   async function tryTestPasskey(first: PasskeyAnswer) {
     setStep({ kind: 'working', text: 'Making a test passkey…' })
     const passkey = { credentialId: first.credentialId, how: first.how, canLock: false }
+    let made: Awaited<ReturnType<typeof makeTestPasskey>>
     try {
-      const made = await makeTestPasskey()
-      setStep({ kind: 'working', text: 'Tap the new test passkey…' })
-      const answer = await askPasskey(made.credentialId)
+      made = await makeTestPasskey()
+    } catch (error) {
+      await save({ step: 'error', stage: 'test-passkey', error: (error as Error).name })
+      setStep({ kind: 'failed', text: describe(error) })
+      return
+    }
+    setStep({ kind: 'working', text: 'Tap the new test passkey…' })
+    let answer: PasskeyAnswer
+    try {
+      answer = await askPasskey(made.credentialId)
+    } catch (error) {
+      // It exists now, so it goes whatever the tap did.
       const removed = await forgetTestPasskey(made.credentialId)
+      await save({ step: 'error', stage: 'test-passkey', error: (error as Error).name })
+      setStep({
+        kind: 'failed',
+        text: `${describe(error)} ${removed ? `${REMOVED} ${MAYBE_KEPT}` : MAYBE_KEPT}`,
+      })
+      return
+    }
+    const removed = await forgetTestPasskey(made.credentialId)
+    try {
       await finish(
         {
           passkey,
@@ -264,9 +312,7 @@ export function KeyTest() {
           answer.secret
             ? 'A new passkey made on this device can.'
             : "A new passkey made on this device can't either.",
-          removed
-            ? 'The test passkey has been removed.'
-            : 'Your browser kept the test passkey "Estiva key test". You can delete it in your passwords settings.',
+          removed ? `${REMOVED} ${MAYBE_KEPT}` : MAYBE_KEPT,
         ],
       )
     } catch (error) {
@@ -288,8 +334,8 @@ export function KeyTest() {
         {step.kind === 'start' && (
           <>
             <p className="card-note">
-              Checks whether your passkey on this device can lock a key, and how fast this device
-              signs. It uses a made-up key; your own key is not touched. You tap your passkey twice.
+              Checks whether this device's passkey can lock a key, and how fast it signs. Your own
+              key is not touched.
             </p>
             <div className="row">
               <button type="button" className="primary" onClick={firstTap}>
@@ -318,8 +364,8 @@ export function KeyTest() {
         {step.kind === 'cannot-lock' && (
           <>
             <p className="card-note">
-              Your passkey can't lock a key on this device. Try a new test passkey made only for
-              this check? It is removed afterwards.
+              Your passkey can't lock a key on this device. Try a test passkey made only for this
+              check?
             </p>
             <div className="row">
               <button type="button" className="primary" onClick={() => tryTestPasskey(step.first)}>
@@ -354,8 +400,7 @@ export function KeyTest() {
               </p>
             ))}
             <p className="card-note">
-              Saved. Last, check that Peek, Ship and Leaf keep what this device stored: you pass
-              through each and come back here.
+              Saved. Last, check Peek, Ship and Leaf. You'll come back here.
             </p>
             <div className="row">
               <button type="button" className="primary" onClick={goToApps}>
@@ -379,13 +424,17 @@ export function KeyTest() {
             {step.checks.map((check) => (
               <p key={check.app} className="card-note">
                 {appName(check.app)}:{' '}
-                {check.kept?.indexedDb || check.kept?.localStorage
-                  ? 'kept the test key'
-                  : 'did not keep the test key'}
-                {check.tap ? `; passkey inside ${appName(check.app)}: ${check.tap.outcome}` : ''}
+                {!check.kept
+                  ? "the check didn't answer"
+                  : check.kept.indexedDb || check.kept.localStorage
+                    ? 'kept the test key'
+                    : "didn't keep the test key"}
+                {check.tap
+                  ? `; passkey inside ${appName(check.app)}: ${TAP_WORDS[check.tap.outcome] ?? "didn't work"}`
+                  : ''}
               </p>
             ))}
-            <p className="card-note">All saved. Thank you, this device is done.</p>
+            <p className="card-note">Thank you, this device is done.</p>
           </>
         )}
       </div>

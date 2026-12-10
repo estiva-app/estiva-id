@@ -19,7 +19,6 @@ import {
 } from '../../domain/error-reports.js'
 import { findOwnPasskey, keyTestEvent, readSystem, rebuildKeyTest } from '../../domain/key-test.js'
 import { getActivePubkey } from '../../domain/keys.js'
-import { findUserById } from '../../domain/users.js'
 import { badRequest, forbidden, notFound, rateLimited, unauthenticated } from '../../errors.js'
 import type { AppEnv } from '../app.js'
 import { requireSession } from '../middleware/session.js'
@@ -91,11 +90,8 @@ export function keyTestRoutes(): Hono<AppEnv> {
     const result = rebuildKeyTest(body)
     if (!result) throw badRequest('Not a key test result')
 
-    const [pubkey, user] = await Promise.all([
-      getActivePubkey(session.userId),
-      findUserById(session.userId),
-    ])
-    if (!pubkey || !user) throw unauthenticated('No active key for this session')
+    const pubkey = await getActivePubkey(session.userId)
+    if (!pubkey) throw unauthenticated('No active key for this session')
     const passkey =
       result.step === 'device'
         ? await findOwnPasskey(session.userId, result.passkey.credentialId)
@@ -106,7 +102,6 @@ export function keyTestRoutes(): Hono<AppEnv> {
     const userAgent = c.req.header('user-agent')
     const sender = {
       pubkey,
-      name: user.display_name ?? user.email ?? 'unnamed',
       browser: readBrowser(userAgent),
       system: readSystem(userAgent),
     }

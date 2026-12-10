@@ -12,7 +12,6 @@ import { createUserWithKey } from '../../domain/users.js'
 import { prepareDatabase, truncateAll } from '../../test/db.js'
 import { createApp } from '../app.js'
 import { uiIsBuilt } from '../ui.js'
-import { framingOrigins } from './key-test.js'
 
 const OWN = 'http://localhost:8787'
 const ID_DSN = 'https://idw789@o1.ingest.de.sentry.io/43'
@@ -28,7 +27,13 @@ let sentry: ReturnType<typeof vi.fn>
 
 const device = (overrides: Record<string, unknown> = {}) => ({
   step: 'device',
-  passkey: { credentialId: PHONE_PASSKEY, how: 'other-device', canLock: true, reopened: true, fingerprint: '1a2b3c4d' },
+  passkey: {
+    credentialId: PHONE_PASSKEY,
+    how: 'other-device',
+    canLock: true,
+    reopened: true,
+    fingerprint: '1a2b3c4d',
+  },
   timings: { frameReadyMs: 180, sign100Ms: 420, decrypt55Ms: 95 },
   ...overrides,
 })
@@ -48,7 +53,9 @@ function send(body: unknown, headers: Record<string, string> = {}) {
 }
 
 const sentEvents = () =>
-  sentry.mock.calls.map((call) => JSON.parse(String((call[1] as RequestInit).body).split('\n')[2] ?? 'null'))
+  sentry.mock.calls.map((call) =>
+    JSON.parse(String((call[1] as RequestInit).body).split('\n')[2] ?? 'null'),
+  )
 
 beforeAll(async () => {
   process.env.SENTRY_DSNS = `estiva-id-web=${ID_DSN}`
@@ -92,7 +99,7 @@ describe('POST /key-test/result', () => {
 
     const [event] = sentEvents()
     expect(sentry.mock.calls[0]?.[0]).toBe('https://o1.ingest.de.sentry.io/api/43/envelope/')
-    expect(event.user).toEqual({ id: pubkey, username: 'Ada' })
+    expect(event.user).toEqual({ id: pubkey })
     expect(event.tags).toMatchObject({ step: 'device', system: 'iPhone' })
     expect(event.contexts.browser.name).toBe('Safari')
     expect(event.contexts.key_test.passkey).toMatchObject({
@@ -101,7 +108,11 @@ describe('POST /key-test/result', () => {
       reopened: true,
       fingerprint: '1a2b3c4d',
     })
-    expect(event.contexts.key_test.timings).toEqual({ frameReadyMs: 180, sign100Ms: 420, decrypt55Ms: 95 })
+    expect(event.contexts.key_test.timings).toEqual({
+      frameReadyMs: 180,
+      sign100Ms: 420,
+      decrypt55Ms: 95,
+    })
   })
 
   it('names a passkey by a short hash, never by its id', async () => {
@@ -111,8 +122,22 @@ describe('POST /key-test/result', () => {
     expect(sentEvents()[0].contexts.key_test.passkey.ref).toMatch(/^[0-9a-f]{8}$/)
   })
 
+  it('names the person by key only: no email, display name or passkey nickname reaches Sentry', async () => {
+    await query(`update webauthn_credentials set nickname = 'Ada work iPhone'`)
+    await send(device())
+    const body = String((sentry.mock.calls[0]?.[1] as RequestInit).body)
+    expect(body).not.toContain('ada@example.test')
+    expect(body).not.toContain('Ada work iPhone')
+    expect(sentEvents()[0].user).toEqual({ id: pubkey })
+  })
+
   it('drops anything the allowed list does not name', async () => {
-    await send(device({ note: 'my real nsec1abc', timings: { frameReadyMs: 1, sign100Ms: 2, decrypt55Ms: 3, extra: 9 } }))
+    await send(
+      device({
+        note: 'my real nsec1abc',
+        timings: { frameReadyMs: 1, sign100Ms: 2, decrypt55Ms: 3, extra: 9 },
+      }),
+    )
     const body = String((sentry.mock.calls[0]?.[1] as RequestInit).body)
     expect(body).not.toContain('nsec1abc')
     expect(body).not.toContain('extra')
@@ -136,6 +161,12 @@ describe('POST /key-test/result', () => {
     expect(sentry).not.toHaveBeenCalled()
   })
 
+  it('refuses a result with the person’s cookie but no Origin, as a script outside the page sends it', async () => {
+    const response = await send(device(), { origin: '' })
+    expect(response.status).toBe(403)
+    expect(sentry).not.toHaveBeenCalled()
+  })
+
   it('sends what an app’s check found, with how many days ago it was stored', async () => {
     const response = await send({
       step: 'app-check',
@@ -145,22 +176,33 @@ describe('POST /key-test/result', () => {
     expect(response.status).toBe(202)
     const [event] = sentEvents()
     expect(event.tags.checked_from).toBe('peek')
-    expect(event.contexts.key_test.kept).toEqual({ localStorage: false, indexedDb: true, daysAgo: 8 })
+    expect(event.contexts.key_test.kept).toEqual({
+      localStorage: false,
+      indexedDb: true,
+      daysAgo: 8,
+    })
   })
 })
 
 describe('framing', () => {
   beforeEach(async () => {
     await query('update app_credentials set redirect_uris = $1 where client_id = $2', [
-      ['http://localhost:5173/auth/callback', 'http://127.0.0.1:43111/callback'],
+      [
+        'http://localhost:5173/auth/callback',
+        'http://127.0.0.1:43111/callback',
+        'https://evillocalhost/callback',
+      ],
       'estiva-ship',
     ])
   })
 
-  it('lets the registered apps on this domain frame the key test, and no loopback address', async () => {
+  it('lets the registered apps on this domain frame the key test, and no loopback address or lookalike host', async () => {
+    // Imported here, so the rest of this file still runs on code without the route.
+    const { framingOrigins } = await import('./key-test.js')
     const origins = await framingOrigins()
     expect(origins).toContain('http://localhost:5173')
     expect(origins).not.toContain('http://127.0.0.1:43111')
+    expect(origins).not.toContain('https://evillocalhost')
   })
 
   it.runIf(uiIsBuilt())('serves the frame with those apps as its only ancestors', async () => {
