@@ -22,6 +22,27 @@ const MAX_MS = 600_000
 const MAX_DAYS = 3650
 const CREDENTIAL_ID = /^[A-Za-z0-9_-]{16,1400}$/
 const FINGERPRINT = /^[0-9a-f]{8}$/
+const AAGUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
+
+/**
+ * Who stores a passkey, by its maker's id, in the words the results table
+ * uses. Ids from the makers' published lists (passkey-authenticator-aaguids);
+ * one not listed here is sent as its id alone.
+ */
+const STORES: Record<string, string> = {
+  '08987058-cadc-4b81-b6e1-30de50dcbe96': 'Windows Hello',
+  '9ddd1817-af5a-4672-a2b9-3e3dd95000a9': 'Windows Hello',
+  '6028b017-b1d4-4c02-b4b3-afcdafc96bb2': 'Windows Hello',
+  'd3452668-01fd-4c12-926c-83a4204853aa': 'Microsoft Password Manager',
+  'fbfc3007-154e-4ecc-8c0b-6e020557d7bd': 'iCloud Keychain',
+  'ea9b8d66-4d01-1d21-3ce4-b6b48cb575d4': 'Google Password Manager',
+  'bada5566-a7aa-401f-bd96-45619a55120d': '1Password',
+  'd548826e-79b4-db40-a3d8-11116f7e8349': 'Bitwarden',
+}
+
+export function storeOf(aaguid: string | null | undefined): string | undefined {
+  return aaguid ? STORES[aaguid] : undefined
+}
 const ERROR_NAME = /^[A-Za-z][A-Za-z0-9 .:'_-]{0,79}$/
 
 export interface Kept {
@@ -48,6 +69,7 @@ export type KeyTestResult =
         canLock: boolean
         fingerprint?: string
         removed: boolean
+        aaguid?: string
       }
       timings: { frameReadyMs: number; sign100Ms: number; decrypt55Ms: number }
     }
@@ -123,12 +145,14 @@ export function rebuildKeyTest(body: unknown): KeyTestResult | undefined {
         if (!id || prfEnabled === undefined || tpCanLock === undefined || removed === undefined)
           return undefined
         const tpPrint = match(FINGERPRINT, tp.fingerprint)
+        const aaguid = match(AAGUID, tp.aaguid)
         testPasskey = {
           credentialId: id,
           prfEnabled,
           canLock: tpCanLock,
           removed,
           ...(tpPrint ? { fingerprint: tpPrint } : {}),
+          ...(aaguid ? { aaguid } : {}),
         }
       }
       return {
@@ -275,12 +299,15 @@ export function keyTestEvent(
         ref: passkeyRef(credentialId),
         answeredBy: howAnswered(result.passkey.how, passkeys.passkey?.transports),
         registered: passkeys.passkey ?? null,
+        storedIn: storeOf(passkeys.passkey?.aaguid) ?? null,
       },
       ...(result.testPasskey
         ? {
-            testPasskey: (({ credentialId: id, ...rest }) => ({ ...rest, ref: passkeyRef(id) }))(
-              result.testPasskey,
-            ),
+            testPasskey: (({ credentialId: id, ...rest }) => ({
+              ...rest,
+              ref: passkeyRef(id),
+              storedIn: storeOf(rest.aaguid) ?? null,
+            }))(result.testPasskey),
           }
         : {}),
     }

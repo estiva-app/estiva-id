@@ -340,6 +340,7 @@ export function KeyTest() {
           testPasskey: {
             credentialId: made.credentialId,
             prfEnabled: made.prfEnabled,
+            ...(made.aaguid ? { aaguid: made.aaguid } : {}),
             canLock: answer.secret !== undefined,
             fingerprint: answer.secret ? fingerprint(answer.secret) : undefined,
             removed,

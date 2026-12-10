@@ -139,6 +139,25 @@ describe('POST /key-test/result', () => {
     })
   })
 
+  it('says where a test passkey was stored, from its maker id: Windows Hello, not the password manager', async () => {
+    await send(
+      device({
+        passkey: { credentialId: PHONE_PASSKEY, how: 'this-device', canLock: false },
+        testPasskey: {
+          credentialId: 'dGVzdC1wYXNza2V5LWlkLTAwMDE',
+          prfEnabled: true,
+          canLock: true,
+          removed: true,
+          aaguid: '6028b017-b1d4-4c02-b4b3-afcdafc96bb2',
+        },
+      }),
+    )
+    expect(sentEvents()[0].contexts.key_test.testPasskey).toMatchObject({
+      aaguid: '6028b017-b1d4-4c02-b4b3-afcdafc96bb2',
+      storedIn: 'Windows Hello',
+    })
+  })
+
   it('names a passkey by a short hash, never by its id', async () => {
     await send(device())
     const body = String((sentry.mock.calls[0]?.[1] as RequestInit).body)
