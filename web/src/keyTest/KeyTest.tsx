@@ -28,7 +28,7 @@ interface Timings {
 
 interface AppCheck {
   app: string
-  kept?: { localStorage: boolean; indexedDb: boolean; daysAgo?: number }
+  kept?: { localStorage: boolean; indexedDb: boolean; daysAgo?: number; own?: boolean }
   tap?: { outcome: string }
 }
 
@@ -492,9 +492,11 @@ export function KeyTest() {
                 {appName(check.app)}:{' '}
                 {!check.kept
                   ? "the check didn't answer"
-                  : check.kept.indexedDb || check.kept.localStorage
-                    ? 'kept the test key'
-                    : "didn't keep the test key"}
+                  : !(check.kept.indexedDb || check.kept.localStorage)
+                    ? "didn't keep the test key"
+                    : check.kept.own
+                      ? `kept its own copy${check.kept.daysAgo ? ` for ${check.kept.daysAgo} days` : ''}`
+                      : 'kept the test key'}
                 {check.tap
                   ? `; passkey inside ${appName(check.app)}: ${TAP_WORDS[check.tap.outcome] ?? "didn't work"}`
                   : ''}

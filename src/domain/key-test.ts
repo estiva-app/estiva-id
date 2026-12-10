@@ -56,6 +56,8 @@ export interface Kept {
   localStorage: boolean
   indexedDb: boolean
   daysAgo?: number
+  /** What was kept is the app's own copy, stored by a tap inside it (Safari). */
+  own?: boolean
 }
 
 export type KeyTestResult =
@@ -117,7 +119,13 @@ function kept(v: unknown): Kept | undefined {
     typeof days === 'number' && Number.isInteger(days) && days >= 0 && days <= MAX_DAYS
       ? days
       : undefined
-  return { localStorage, indexedDb, ...(daysAgo !== undefined ? { daysAgo } : {}) }
+  const own = bool(v.own)
+  return {
+    localStorage,
+    indexedDb,
+    ...(daysAgo !== undefined ? { daysAgo } : {}),
+    ...(own !== undefined ? { own } : {}),
+  }
 }
 
 function tap(v: unknown) {

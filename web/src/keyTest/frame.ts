@@ -30,6 +30,8 @@ const STORE = 'estiva-key-test'
 interface Stored {
   sample: string
   savedAt: number
+  /** Stored by a tap inside an app, not shared from id.estiva.app. */
+  own?: boolean
 }
 
 let secretKey: Uint8Array | undefined
@@ -84,10 +86,11 @@ function lsGet(): Stored | undefined {
   }
 }
 
-async function store(): Promise<void> {
+async function store(own = false): Promise<void> {
   const value: Stored = {
     sample: bytesToHex(crypto.getRandomValues(new Uint8Array(32))),
     savedAt: Date.now(),
+    ...(own ? { own } : {}),
   }
   try {
     localStorage.setItem(STORE, JSON.stringify(value))
@@ -176,7 +179,13 @@ async function check(app: string, offerTap: boolean): Promise<void> {
   const fromIdb = await idbGet().catch(() => undefined)
   const savedAt = fromIdb?.savedAt ?? fromLs?.savedAt
   const daysAgo = savedAt ? Math.floor((Date.now() - savedAt) / 86_400_000) : undefined
-  const kept = { localStorage: fromLs !== undefined, indexedDb: fromIdb !== undefined, daysAgo }
+  const own = (fromIdb ?? fromLs)?.own === true
+  const kept = {
+    localStorage: fromLs !== undefined,
+    indexedDb: fromIdb !== undefined,
+    daysAgo,
+    ...(own ? { own } : {}),
+  }
   const here = kept.indexedDb || kept.localStorage
   // Peek always asks for the tap. Ship and Leaf ask only where nothing was
   // kept (Safari keeps this frame's storage apart for each app), so the tap
@@ -210,7 +219,7 @@ async function check(app: string, offerTap: boolean): Promise<void> {
       // Only where nothing was kept: storing again would reset how many days
       // an earlier copy has lasted.
       if (passkey.secret && !here) {
-        await store()
+        await store(true)
         tap.stored = lsGet() !== undefined || (await idbGet().catch(() => undefined)) !== undefined
       }
     } catch (error) {
@@ -233,7 +242,13 @@ async function check(app: string, offerTap: boolean): Promise<void> {
     await post({ step: 'app-tap', app, tap })
     parent && window.parent.postMessage({ keyTest: 'tapped', app, tap }, parent)
     button.remove()
-    line(tap.outcome === 'works' ? 'Your passkey works here.' : 'Your passkey did not work here.')
+    line(
+      tap.outcome !== 'works'
+        ? 'Your passkey did not work here.'
+        : tap.stored
+          ? 'Your passkey works here. This app now keeps its own copy.'
+          : 'Your passkey works here.',
+    )
   })
 }
 

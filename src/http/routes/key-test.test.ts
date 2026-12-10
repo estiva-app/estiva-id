@@ -277,11 +277,11 @@ describe('POST /key-test/result', () => {
     expect(sentry).not.toHaveBeenCalled()
   })
 
-  it('sends what an app’s check found, with how many days ago it was stored', async () => {
+  it('sends what an app’s check found: how many days ago, and that it was the app’s own copy', async () => {
     const response = await send({
       step: 'app-check',
       app: 'peek',
-      kept: { localStorage: false, indexedDb: true, daysAgo: 8 },
+      kept: { localStorage: false, indexedDb: true, daysAgo: 8, own: true },
     })
     expect(response.status).toBe(202)
     const [event] = sentEvents()
@@ -290,6 +290,7 @@ describe('POST /key-test/result', () => {
       localStorage: false,
       indexedDb: true,
       daysAgo: 8,
+      own: true,
     })
   })
 
