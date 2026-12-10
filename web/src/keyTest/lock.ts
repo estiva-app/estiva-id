@@ -46,8 +46,7 @@ function random(length: number): Uint8Array<ArrayBuffer> {
 /**
  * Ask a passkey for its lock. The challenge is the page's own: nothing is
  * checked by the server, so this signs nobody in.
- */
-/**
+ *
  * `lock: false` asks without the lock request. Windows Hello fails the whole
  * prompt ("Something went wrong") for a passkey that was not made to lock,
  * where other systems answer without the lock; asking again without it tells

@@ -251,7 +251,23 @@ export function KeyTest() {
     setStep({ kind: 'working', text: 'Waiting for your passkey…' })
     try {
       const plain = await askPasskey(undefined, { lock: false })
-      setStep({ kind: 'cannot-lock', first: { ...plain, lockRefused: true } })
+      // The same passkey, asked again with the lock: failing again is a refusal,
+      // answering means the first prompt was only cancelled.
+      setStep({ kind: 'working', text: 'Once more, to check the lock…' })
+      let again: PasskeyAnswer
+      try {
+        again = await askPasskey(plain.credentialId)
+      } catch (error) {
+        if ((error as Error).name !== 'NotAllowedError') throw error
+        setStep({ kind: 'cannot-lock', first: { ...plain, lockRefused: true } })
+        return
+      }
+      if (!again.secret) {
+        setStep({ kind: 'cannot-lock', first: again })
+        return
+      }
+      const key = newSecretKey()
+      setStep({ kind: 'locked', first: again, locked: await lock(again.secret, key), key })
     } catch (error) {
       await save({ step: 'error', stage: 'without-lock', error: (error as Error).name })
       setStep({ kind: 'failed', text: describe(error) })

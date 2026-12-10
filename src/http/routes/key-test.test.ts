@@ -115,7 +115,13 @@ describe('POST /key-test/result', () => {
     })
   })
 
-  it('says when a passkey failed the prompt asked to lock and answered without (Windows Hello)', async () => {
+  it('sends an error from the second ask, the one without the lock, to Sentry', async () => {
+    const response = await send({ step: 'error', stage: 'without-lock', error: 'NotAllowedError' })
+    expect(response.status).toBe(202)
+    expect(sentEvents()[0].contexts.key_test).toMatchObject({ stage: 'without-lock' })
+  })
+
+  it('sends lockRefused when a passkey refused the prompt with the lock but answered without it (Windows Hello)', async () => {
     const response = await send(
       device({
         passkey: {
