@@ -89,3 +89,7 @@ drifted; do not update the expected id.
 The identity service is the sole publisher of profiles. An app that can publish
 one can undo that ownership, and the check is ordered so it cannot be granted by
 editing a database row.
+
+## License
+
+[Apache-2.0](LICENSE). Copyright 2026 Estiva.
