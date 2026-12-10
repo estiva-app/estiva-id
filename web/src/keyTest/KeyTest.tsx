@@ -320,12 +320,22 @@ export function KeyTest() {
     }
     setStep({ kind: 'working', text: 'Tap the new test passkey…' })
     let answer: PasskeyAnswer
+    let lockRefused = false
     try {
-      answer = await askPasskey(made.credentialId)
+      try {
+        answer = await askPasskey(made.credentialId)
+      } catch (error) {
+        // Windows Hello fails the whole prompt when asked to lock: ask once
+        // more without the lock, so "can't lock" is told apart from "didn't answer".
+        if ((error as Error).name !== 'NotAllowedError') throw error
+        setStep({ kind: 'working', text: 'Once more, without the lock…' })
+        answer = await askPasskey(made.credentialId, { lock: false })
+        lockRefused = true
+      }
     } catch (error) {
       // It exists now, so it goes whatever the tap did.
       const removed = await forgetTestPasskey(made.credentialId)
-      await save({ step: 'error', stage: 'test-passkey', error: (error as Error).name })
+      await save({ step: 'error', stage: 'test-passkey-tap', error: (error as Error).name })
       setStep({
         kind: 'failed',
         text: `${describe(error)} ${removed ? `${REMOVED} ${MAYBE_KEPT}` : MAYBE_KEPT}`,
@@ -340,9 +350,11 @@ export function KeyTest() {
           testPasskey: {
             credentialId: made.credentialId,
             prfEnabled: made.prfEnabled,
+            ...(made.aaguid ? { aaguid: made.aaguid } : {}),
             canLock: answer.secret !== undefined,
             fingerprint: answer.secret ? fingerprint(answer.secret) : undefined,
             removed,
+            ...(lockRefused ? { lockRefused: true } : {}),
           },
         },
         [

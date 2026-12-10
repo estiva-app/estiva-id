@@ -85,7 +85,11 @@ export async function askPasskey(
  * Make a test passkey that can lock a key, for a device whose own passkey
  * cannot. A random user id, so it never replaces the person's real passkey.
  */
-export async function makeTestPasskey(): Promise<{ credentialId: string; prfEnabled: boolean }> {
+export async function makeTestPasskey(): Promise<{
+  credentialId: string
+  prfEnabled: boolean
+  aaguid: string | undefined
+}> {
   const credential = (await navigator.credentials.create({
     publicKey: {
       challenge: random(32),
@@ -107,7 +111,21 @@ export async function makeTestPasskey(): Promise<{ credentialId: string; prfEnab
   return {
     credentialId: toBase64Url(credential.rawId),
     prfEnabled: credential.getClientExtensionResults().prf?.enabled === true,
+    aaguid: aaguidOf(credential.response as AuthenticatorAttestationResponse),
   }
+}
+
+/**
+ * Who stores the new passkey (Windows Hello, a password manager, iCloud
+ * Keychain…): the maker's id in its authenticator data, bytes 37–52. Missing
+ * where the browser does not hand the data out, or the maker hides it (zeros).
+ */
+export function aaguidOf(response: AuthenticatorAttestationResponse): string | undefined {
+  const data = new Uint8Array(response.getAuthenticatorData?.() ?? new ArrayBuffer(0))
+  if (data.length < 53) return undefined
+  const hex = Array.from(data.slice(37, 53), (b) => b.toString(16).padStart(2, '0')).join('')
+  if (/^0+$/.test(hex)) return undefined
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`
 }
 
 type SignalUnknown = (options: { rpId: string; credentialId: string }) => Promise<void>

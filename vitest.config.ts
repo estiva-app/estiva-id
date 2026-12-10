@@ -6,6 +6,6 @@ export default defineConfig({
     // would have them truncating each other's rows.
     fileParallelism: false,
     setupFiles: ['./src/test/setup.ts'],
-    include: ['src/**/*.test.ts'],
+    include: ['src/**/*.test.ts', 'web/src/**/*.test.ts'],
   },
 })
