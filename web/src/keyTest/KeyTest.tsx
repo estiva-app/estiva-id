@@ -386,8 +386,7 @@ export function KeyTest() {
         {step.kind === 'no-answer' && (
           <>
             <p className="card-note">
-              Your passkey didn't answer. If your device said “Something went wrong”, try once
-              without the lock.
+              Your passkey didn't answer. Saw “Something went wrong”? Try without the lock.
             </p>
             <div className="row">
               <button type="button" className="primary" onClick={tapWithoutLock}>

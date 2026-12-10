@@ -204,10 +204,20 @@ async function check(app: string, offerTap: boolean): Promise<void> {
         : { outcome: 'no-lock' }
     } catch (error) {
       const name = error instanceof Error ? error.name : 'Error'
-      tap = {
-        outcome: name === 'NotAllowedError' || name === 'SecurityError' ? 'blocked' : 'failed',
-        error: name,
-      }
+      // Windows Hello fails the whole prompt when asked to lock: an answer
+      // without the lock means the tap works here, the lock does not.
+      const answersWithout =
+        name === 'NotAllowedError' &&
+        (await askPasskey(undefined, { lock: false }).then(
+          () => true,
+          () => false,
+        ))
+      tap = answersWithout
+        ? { outcome: 'no-lock', error: name }
+        : {
+            outcome: name === 'NotAllowedError' || name === 'SecurityError' ? 'blocked' : 'failed',
+            error: name,
+          }
     }
     await post({ step: 'app-tap', app, tap })
     parent && window.parent.postMessage({ keyTest: 'tapped', app, tap }, parent)
