@@ -17,7 +17,7 @@ type App = (typeof KEY_TEST_APPS)[number]
 
 const HOW = ['this-device', 'other-device', 'unknown'] as const
 const TAP = ['works', 'no-lock', 'blocked', 'failed'] as const
-const STAGES = ['first-tap', 'second-tap', 'test-passkey', 'timing'] as const
+const STAGES = ['first-tap', 'without-lock', 'second-tap', 'test-passkey', 'timing'] as const
 const MAX_MS = 600_000
 const MAX_DAYS = 3650
 const CREDENTIAL_ID = /^[A-Za-z0-9_-]{16,1400}$/
@@ -37,6 +37,8 @@ export type KeyTestResult =
         credentialId: string
         how: (typeof HOW)[number]
         canLock: boolean
+        /** The prompt failed when asked to lock, and answered when asked again without (Windows Hello). */
+        lockRefused?: boolean
         reopened?: boolean
         fingerprint?: string
       }
@@ -109,6 +111,7 @@ export function rebuildKeyTest(body: unknown): KeyTestResult | undefined {
       if (frameReadyMs === undefined || sign100Ms === undefined || decrypt55Ms === undefined)
         return undefined
       const reopened = bool(p.reopened)
+      const lockRefused = bool(p.lockRefused)
       const fingerprint = match(FINGERPRINT, p.fingerprint)
       let testPasskey: Extract<KeyTestResult, { step: 'device' }>['testPasskey']
       if (isObject(body.testPasskey)) {
@@ -134,6 +137,7 @@ export function rebuildKeyTest(body: unknown): KeyTestResult | undefined {
           credentialId,
           how,
           canLock,
+          ...(lockRefused ? { lockRefused } : {}),
           ...(reopened !== undefined ? { reopened } : {}),
           ...(fingerprint ? { fingerprint } : {}),
         },

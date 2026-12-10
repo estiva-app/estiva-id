@@ -115,6 +115,24 @@ describe('POST /key-test/result', () => {
     })
   })
 
+  it('says when a passkey failed the prompt asked to lock and answered without (Windows Hello)', async () => {
+    const response = await send(
+      device({
+        passkey: {
+          credentialId: PHONE_PASSKEY,
+          how: 'this-device',
+          canLock: false,
+          lockRefused: true,
+        },
+      }),
+    )
+    expect(response.status).toBe(202)
+    expect(sentEvents()[0].contexts.key_test.passkey).toMatchObject({
+      canLock: false,
+      lockRefused: true,
+    })
+  })
+
   it('names a passkey by a short hash, never by its id', async () => {
     await send(device())
     const body = String((sentry.mock.calls[0]?.[1] as RequestInit).body)
