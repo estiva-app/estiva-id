@@ -37,6 +37,7 @@ type Step =
   | { kind: 'working'; text: string }
   | { kind: 'locked'; first: PasskeyAnswer; locked: Uint8Array; key: Uint8Array }
   | { kind: 'cannot-lock'; first: PasskeyAnswer }
+  | { kind: 'no-answer' }
   | { kind: 'done'; lines: string[] }
   | { kind: 'failed'; text: string }
   | { kind: 'returned'; checks: AppCheck[] }
@@ -237,6 +238,38 @@ export function KeyTest() {
       setStep({ kind: 'locked', first, locked: await lock(first.secret, key), key })
     } catch (error) {
       await save({ step: 'error', stage: 'first-tap', error: (error as Error).name })
+      if ((error as Error).name === 'NotAllowedError') {
+        setStep({ kind: 'no-answer' })
+        return
+      }
+      setStep({ kind: 'failed', text: describe(error) })
+    }
+  }
+
+  // Asked again without the lock: an answer now means the lock request is what failed.
+  async function tapWithoutLock() {
+    setStep({ kind: 'working', text: 'Waiting for your passkey…' })
+    try {
+      const plain = await askPasskey(undefined, { lock: false })
+      // The same passkey, asked again with the lock: failing again is a refusal,
+      // answering means the first prompt was only cancelled.
+      setStep({ kind: 'working', text: 'Once more, to check the lock…' })
+      let again: PasskeyAnswer
+      try {
+        again = await askPasskey(plain.credentialId)
+      } catch (error) {
+        if ((error as Error).name !== 'NotAllowedError') throw error
+        setStep({ kind: 'cannot-lock', first: { ...plain, lockRefused: true } })
+        return
+      }
+      if (!again.secret) {
+        setStep({ kind: 'cannot-lock', first: again })
+        return
+      }
+      const key = newSecretKey()
+      setStep({ kind: 'locked', first: again, locked: await lock(again.secret, key), key })
+    } catch (error) {
+      await save({ step: 'error', stage: 'without-lock', error: (error as Error).name })
       setStep({ kind: 'failed', text: describe(error) })
     }
   }
@@ -271,7 +304,12 @@ export function KeyTest() {
 
   async function tryTestPasskey(first: PasskeyAnswer) {
     setStep({ kind: 'working', text: 'Making a test passkey…' })
-    const passkey = { credentialId: first.credentialId, how: first.how, canLock: false }
+    const passkey = {
+      credentialId: first.credentialId,
+      how: first.how,
+      canLock: false,
+      ...(first.lockRefused ? { lockRefused: true } : {}),
+    }
     let made: Awaited<ReturnType<typeof makeTestPasskey>>
     try {
       made = await makeTestPasskey()
@@ -361,6 +399,21 @@ export function KeyTest() {
             </div>
           </>
         )}
+        {step.kind === 'no-answer' && (
+          <>
+            <p className="card-note">
+              Your passkey didn't answer. Saw “Something went wrong”? Try without the lock.
+            </p>
+            <div className="row">
+              <button type="button" className="primary" onClick={tapWithoutLock}>
+                Try without the lock
+              </button>
+              <button type="button" className="link" onClick={firstTap}>
+                Try again
+              </button>
+            </div>
+          </>
+        )}
         {step.kind === 'cannot-lock' && (
           <>
             <p className="card-note">
@@ -381,6 +434,7 @@ export function KeyTest() {
                         credentialId: step.first.credentialId,
                         how: step.first.how,
                         canLock: false,
+                        ...(step.first.lockRefused ? { lockRefused: true } : {}),
                       },
                     },
                     ["Your passkey can't lock a key on this device."],

@@ -115,6 +115,30 @@ describe('POST /key-test/result', () => {
     })
   })
 
+  it('sends an error from the second ask, the one without the lock, to Sentry', async () => {
+    const response = await send({ step: 'error', stage: 'without-lock', error: 'NotAllowedError' })
+    expect(response.status).toBe(202)
+    expect(sentEvents()[0].contexts.key_test).toMatchObject({ stage: 'without-lock' })
+  })
+
+  it('sends lockRefused when a passkey refused the prompt with the lock but answered without it (Windows Hello)', async () => {
+    const response = await send(
+      device({
+        passkey: {
+          credentialId: PHONE_PASSKEY,
+          how: 'this-device',
+          canLock: false,
+          lockRefused: true,
+        },
+      }),
+    )
+    expect(response.status).toBe(202)
+    expect(sentEvents()[0].contexts.key_test.passkey).toMatchObject({
+      canLock: false,
+      lockRefused: true,
+    })
+  })
+
   it('names a passkey by a short hash, never by its id', async () => {
     await send(device())
     const body = String((sentry.mock.calls[0]?.[1] as RequestInit).body)

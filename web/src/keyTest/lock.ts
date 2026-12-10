@@ -24,6 +24,8 @@ export interface PasskeyAnswer {
   /** The 32-byte PRF output, or nothing when the passkey cannot lock a key. */
   secret?: Uint8Array
   how: How
+  /** The prompt failed when asked to lock, and answered without (Windows Hello). */
+  lockRefused?: boolean
 }
 
 function toBase64Url(bytes: ArrayBuffer): string {
@@ -44,8 +46,16 @@ function random(length: number): Uint8Array<ArrayBuffer> {
 /**
  * Ask a passkey for its lock. The challenge is the page's own: nothing is
  * checked by the server, so this signs nobody in.
+ *
+ * `lock: false` asks without the lock request. Windows Hello fails the whole
+ * prompt ("Something went wrong") for a passkey that was not made to lock,
+ * where other systems answer without the lock; asking again without it tells
+ * that apart from a cancel.
  */
-export async function askPasskey(credentialId?: string): Promise<PasskeyAnswer> {
+export async function askPasskey(
+  credentialId?: string,
+  { lock = true }: { lock?: boolean } = {},
+): Promise<PasskeyAnswer> {
   const credential = (await navigator.credentials.get({
     publicKey: {
       challenge: random(32),
@@ -54,7 +64,7 @@ export async function askPasskey(credentialId?: string): Promise<PasskeyAnswer> 
       allowCredentials: credentialId
         ? [{ type: 'public-key', id: fromBase64Url(credentialId) }]
         : [],
-      extensions: { prf: { eval: { first: SALT } } },
+      ...(lock ? { extensions: { prf: { eval: { first: SALT } } } } : {}),
     },
   })) as PublicKeyCredential | null
   if (!credential) throw new Error('No passkey answered')
