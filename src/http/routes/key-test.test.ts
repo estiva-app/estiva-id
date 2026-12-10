@@ -292,6 +292,22 @@ describe('POST /key-test/result', () => {
       daysAgo: 8,
     })
   })
+
+  it('sends that a tap inside Ship stored its own copy where nothing was kept (Safari)', async () => {
+    const response = await send({
+      step: 'app-tap',
+      app: 'ship',
+      tap: { outcome: 'works', fingerprint: '33b68830', stored: true },
+    })
+    expect(response.status).toBe(202)
+    const [event] = sentEvents()
+    expect(event.tags.checked_from).toBe('ship')
+    expect(event.contexts.key_test.tap).toEqual({
+      outcome: 'works',
+      fingerprint: '33b68830',
+      stored: true,
+    })
+  })
 })
 
 describe('framing', () => {

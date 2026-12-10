@@ -85,7 +85,13 @@ export type KeyTestResult =
   | {
       step: 'app-tap'
       app: App
-      tap: { outcome: (typeof TAP)[number]; error?: string; fingerprint?: string }
+      tap: {
+        outcome: (typeof TAP)[number]
+        error?: string
+        fingerprint?: string
+        /** The app's own copy was stored after the tap, where nothing was kept. */
+        stored?: boolean
+      }
     }
   | { step: 'hop'; checks: { app: App; kept?: Kept; tap?: { outcome: (typeof TAP)[number] } }[] }
   | { step: 'error'; stage: (typeof STAGES)[number]; error: string }
@@ -120,7 +126,13 @@ function tap(v: unknown) {
   if (!outcome) return undefined
   const error = match(ERROR_NAME, v.error)
   const fingerprint = match(FINGERPRINT, v.fingerprint)
-  return { outcome, ...(error ? { error } : {}), ...(fingerprint ? { fingerprint } : {}) }
+  const stored = bool(v.stored)
+  return {
+    outcome,
+    ...(error ? { error } : {}),
+    ...(fingerprint ? { fingerprint } : {}),
+    ...(stored !== undefined ? { stored } : {}),
+  }
 }
 
 /** The result as the page sent it, keeping only what this list allows; anything else is refused. */
