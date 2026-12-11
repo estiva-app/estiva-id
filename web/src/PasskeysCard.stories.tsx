@@ -1,5 +1,5 @@
 import type { Meta, StoryObj } from '@storybook/react-vite'
-import { PasskeysCard } from './PasskeysCard'
+import { PasskeysCard, REVOKED_NOTICE, signedOutNotice } from './PasskeysCard'
 import {
   credentials,
   phoneCredential,
@@ -64,4 +64,14 @@ export const Phone: Story = {
  */
 export const None: Story = {
   args: { credentials: [] },
+}
+
+/** Right after "Sign out other devices": a device holding the key locks once its signer checks. */
+export const AfterSignOutOthers: Story = {
+  args: { credentials, initialNotice: { tone: 'ok', text: signedOutNotice(2) } },
+}
+
+/** Right after revoking a passkey. */
+export const AfterRevoke: Story = {
+  args: { credentials, initialNotice: { tone: 'ok', text: REVOKED_NOTICE } },
 }

@@ -41,6 +41,7 @@ const API_PREFIXES = [
   '/sign',
   '/report',
   '/key-test/',
+  '/signer',
   '/healthz',
   '/readyz',
   '/.well-known',
@@ -68,6 +69,8 @@ export default defineConfig({
       input: {
         index: fileURLToPath(new URL('./web/index.html', import.meta.url)),
         frame: fileURLToPath(new URL('./web/key-test-frame.html', import.meta.url)),
+        // The signer on the person's device (deabcb2d), served at `/signer`.
+        signer: fileURLToPath(new URL('./web/signer.html', import.meta.url)),
       },
     },
   },

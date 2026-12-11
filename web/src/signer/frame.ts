@@ -1,0 +1,154 @@
+/**
+ * The signer page's life in an app's frame (deabcb2d): who is signed in, when
+ * that is checked, and the requests held while the key is locked.
+ *
+ * The sign-in is checked when the page loads, when the app's tab comes back
+ * into view, every few minutes whether the tab is in view or not, and before
+ * answering a request when the last check is that old (Miky, 11 Dec 2026:
+ * after "Sign out other devices" the other device stops signing within
+ * minutes once online, an open tab in the background included). The key is wiped only on a definite answer: signed out
+ * (401), or another person signed in. A network error, a server error or an
+ * offline open keeps the key and the last known sign-in.
+ */
+import {
+  type Limits,
+  type OpenKey,
+  type Reply,
+  type Request,
+  type SignIn,
+  answer,
+  appAt,
+} from './signer'
+
+/** How often the sign-in is checked, and how old a check may be when a request is answered. */
+export const CHECK_EVERY_MS = 3 * 60_000
+
+/** A "signed out" this old is checked again before it refuses a request: the person may have signed back in. */
+export const RECHECK_SIGNED_OUT_MS = 10_000
+
+export type LimitsAnswer =
+  | { kind: 'signed-in'; limits: Limits }
+  | { kind: 'signed-out' }
+  | { kind: 'unknown' }
+
+export interface FrameDeps {
+  fetchLimits: () => Promise<LimitsAnswer>
+  openKey: () => Promise<OpenKey | undefined>
+  wipe: () => Promise<void>
+  unlockUrl: (appName: string) => string
+  /** Send a reply to the app at `origin`. */
+  post: (reply: Reply, origin: string) => void
+  now?: () => number
+}
+
+interface Held {
+  request: Request
+  origin: string
+  /** Who was signed in when it was held: it is never answered as anyone else. */
+  pubkey: string
+}
+
+export class SignerFrame {
+  private signIn: SignIn = { state: 'unknown' }
+  private checking: Promise<void> | undefined
+  private held: Held[] = []
+  private checkedAt = Number.NEGATIVE_INFINITY
+
+  constructor(private readonly deps: FrameDeps) {}
+
+  private now(): number {
+    return (this.deps.now ?? Date.now)()
+  }
+
+  /** Whether the last check is too old to answer a request on. */
+  private stale(): boolean {
+    const age = this.now() - this.checkedAt
+    if (this.signIn.state === 'unknown') return true
+    if (this.signIn.state === 'signed-out') return age >= RECHECK_SIGNED_OUT_MS
+    return age >= CHECK_EVERY_MS
+  }
+
+  /** Who the signer believes is signed in, for tests and the probe. */
+  get state(): SignIn['state'] {
+    return this.signIn.state
+  }
+
+  /** Check the sign-in now; concurrent callers share one check. */
+  check(): Promise<void> {
+    this.checking ??= this.runCheck().finally(() => {
+      this.checking = undefined
+    })
+    return this.checking
+  }
+
+  private async runCheck(): Promise<void> {
+    let found: LimitsAnswer
+    try {
+      found = await this.deps.fetchLimits()
+    } catch {
+      found = { kind: 'unknown' }
+    }
+    this.checkedAt = this.now()
+    if (found.kind === 'unknown') {
+      // Keep what we knew: an offline open must not cost a passkey tap.
+      if (this.signIn.state === 'unknown') return
+      return this.retryHeld()
+    }
+    if (found.kind === 'signed-out') {
+      this.signIn = { state: 'signed-out' }
+      await this.deps.wipe()
+      const held = this.held
+      this.held = []
+      for (const { request, origin } of held) {
+        this.deps.post({ id: request.id, error: 'not_signed_in' }, origin)
+      }
+      return
+    }
+    this.signIn = { state: 'signed-in', limits: found.limits }
+    const key = await this.deps.openKey()
+    if (key && key.pubkey !== found.limits.pubkey) await this.deps.wipe()
+    await this.retryHeld()
+  }
+
+  /** The key may have opened: answer what was waiting on it. */
+  async retryHeld(): Promise<void> {
+    const held = this.held
+    this.held = []
+    for (const { request, origin, pubkey } of held) await this.handle(request, origin, pubkey)
+  }
+
+  /**
+   * One request from the page that framed this one. `heldFor` marks a held
+   * request being retried, with who it was held for: it is answered only once
+   * the key opens, never challenged twice, and never as another person.
+   */
+  async handle(request: Request, origin: string, heldFor?: string): Promise<void> {
+    if (heldFor === undefined && this.stale()) await this.check()
+    if (this.signIn.state === 'unknown') {
+      // Never known who is signed in (offline from the start): no answer, and
+      // the app keeps asking Estiva ID.
+      return
+    }
+    if (this.signIn.state === 'signed-out') {
+      this.deps.post({ id: request.id, error: 'not_signed_in' }, origin)
+      return
+    }
+    const { limits } = this.signIn
+    const app = appAt(this.signIn, origin)
+    if (!app) return // not a registered app: no answer at all
+    if (heldFor !== undefined && heldFor !== limits.pubkey) {
+      // Another person signed in while it waited: the app asked for someone else.
+      this.deps.post({ id: request.id, error: 'not_signed_in' }, origin)
+      return
+    }
+    const { reply, waiting } = await answer(request, app, limits, {
+      openKey: this.deps.openKey,
+      unlockUrl: (a) => this.deps.unlockUrl(a.name.replace(/^Estiva /, '')),
+    })
+    if (waiting) {
+      this.held.push({ request, origin, pubkey: limits.pubkey })
+      if (heldFor !== undefined) return
+    }
+    this.deps.post(reply, origin)
+  }
+}

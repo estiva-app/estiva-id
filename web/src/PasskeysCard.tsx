@@ -23,16 +23,29 @@ import { ErrorNotice } from './errorReports'
 interface Props {
   credentials: Credential[]
   onChange: (credentials: Credential[]) => void
+  /** For the stories: the card as it reads right after an action. */
+  initialNotice?: Notice
 }
 
-type Notice = { tone: 'ok' | 'warn' | 'error'; text: string } | null
+export type Notice = { tone: 'ok' | 'warn' | 'error'; text: string } | null
+
+/**
+ * A device that holds the person's key stops signing when its signer next
+ * reaches Estiva ID, within minutes once online (deabcb2d; Miky, 11 Dec 2026),
+ * so the notices say so (approved in PEEKS-2).
+ */
+export const REVOKED_NOTICE = 'Passkey revoked. Sign out other devices too.'
+export const signedOutNotice = (revoked: number) =>
+  revoked === 0
+    ? 'No other devices were signed in.'
+    : `Signed out ${revoked} other device${revoked === 1 ? '' : 's'}. ${revoked === 1 ? 'It locks' : 'They lock'} within minutes once online.`
 
 const formatDate = (iso: string) =>
   new Date(iso).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' })
 
-export function PasskeysCard({ credentials, onChange }: Props) {
+export function PasskeysCard({ credentials, onChange, initialNotice = null }: Props) {
   const [busy, setBusy] = useState<string | null>(null)
-  const [notice, setNotice] = useState<Notice>(null)
+  const [notice, setNotice] = useState<Notice>(initialNotice)
 
   const isLastPasskey = credentials.length <= 1
 
@@ -74,10 +87,7 @@ export function PasskeysCard({ credentials, onChange }: Props) {
     try {
       await revokeCredential(credential.id)
       onChange(await listCredentials())
-      setNotice({
-        tone: 'ok',
-        text: 'Passkey revoked. Sign out other devices too if that one may still be signed in.',
-      })
+      setNotice({ tone: 'ok', text: REVOKED_NOTICE })
     } catch (error) {
       setNotice({
         tone: 'error',
@@ -93,17 +103,11 @@ export function PasskeysCard({ credentials, onChange }: Props) {
     setNotice(null)
     try {
       const { revoked } = await revokeOtherSessions()
-      setNotice({
-        tone: 'ok',
-        text:
-          revoked === 0
-            ? 'No other sessions were signed in.'
-            : `Signed out ${revoked} other session${revoked === 1 ? '' : 's'}.`,
-      })
+      setNotice({ tone: 'ok', text: signedOutNotice(revoked) })
     } catch (error) {
       setNotice({
         tone: 'error',
-        text: error instanceof Error ? error.message : 'Could not sign out other sessions',
+        text: error instanceof Error ? error.message : 'Could not sign out other devices',
       })
     } finally {
       setBusy(null)

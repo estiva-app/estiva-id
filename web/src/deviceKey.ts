@@ -7,7 +7,7 @@
  * locked copy Estiva ID keeps is made and opened only in this page: the lock
  * itself never leaves the browser. The open key is kept in this origin's
  * IndexedDB, sealed by a WebCrypto key the page cannot export, until sign-out.
- * The signer (a later issue) reads it from here; nothing else does.
+ * The signer (`/signer`, deabcb2d) reads it from here; nothing else does.
  */
 import { schnorr } from '@noble/curves/secp256k1'
 import { sha256 } from '@noble/hashes/sha256'
@@ -158,7 +158,54 @@ export async function keep(secretKey: Uint8Array): Promise<string> {
   const sealed = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, seal, buf(secretKey))
   const pubkey = pubkeyOf(secretKey)
   await run('readwrite', (store) => store.put({ pubkey, seal, iv, sealed } satisfies Entry, ENTRY))
+  announce()
   return pubkey
+}
+
+/**
+ * The open key itself, for the signer page (deabcb2d) and nothing else: the
+ * one place on this origin that signs with it. Undefined when none is open.
+ */
+export async function openSecret(): Promise<{ pubkey: string; secretKey: Uint8Array } | undefined> {
+  let entry: Entry | undefined
+  try {
+    entry = await run<Entry | undefined>('readonly', (store) => store.get(ENTRY))
+  } catch {
+    return undefined
+  }
+  if (!entry) return undefined
+  const secretKey = new Uint8Array(
+    await crypto.subtle.decrypt({ name: 'AES-GCM', iv: buf(entry.iv) }, entry.seal, entry.sealed),
+  )
+  return { pubkey: entry.pubkey, secretKey }
+}
+
+/**
+ * Tell the other pages of this origin, in this browser's same storage, that
+ * the key opened or was wiped: the signer in an app's frame answers the
+ * request it held as "locked" as soon as the Continue card opens the key.
+ */
+const CHANNEL = 'estiva-device-key'
+
+function announce(): void {
+  try {
+    const channel = new BroadcastChannel(CHANNEL)
+    channel.postMessage('changed')
+    channel.close()
+  } catch {
+    // No BroadcastChannel: the signer still checks when its tab comes back.
+  }
+}
+
+/** Call `onChange` whenever another page of this origin opens or wipes the key. */
+export function onKeyChange(onChange: () => void): () => void {
+  try {
+    const channel = new BroadcastChannel(CHANNEL)
+    channel.onmessage = () => onChange()
+    return () => channel.close()
+  } catch {
+    return () => {}
+  }
 }
 
 /** Whose key is open on this browser, if any. */
@@ -173,11 +220,15 @@ export async function openPubkey(): Promise<string | undefined> {
 
 /** Forget the key on this browser. */
 export async function wipe(): Promise<void> {
+  // Announced only when there was a key, so a page that hears its own wipe
+  // (the signer) checks once more and stops, rather than wiping in a loop.
+  if (!(await openPubkey())) return
   try {
     await run('readwrite', (store) => store.delete(ENTRY))
   } catch {
     // No store means nothing to wipe.
   }
+  announce()
 }
 
 /**

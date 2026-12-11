@@ -24,6 +24,7 @@ import { nip44Routes } from './routes/nip44.js'
 import { profileRoutes } from './routes/profile.js'
 import { reportRoutes } from './routes/report.js'
 import { signRoutes } from './routes/sign.js'
+import { signerRoutes } from './routes/signer.js'
 import { testLoginRoutes } from './routes/test-login.js'
 import { timingRoutes } from './routes/timing.js'
 import { tokenRoutes } from './routes/tokens.js'
@@ -89,8 +90,9 @@ export function createApp(): Hono<AppEnv> {
     // reach this origin only by top-level navigation (SPEC §4.4), so nothing
     // legitimate frames it. Set after `next()` so error and static responses
     // carry it too; X-Frame-Options for browsers that ignore frame-ancestors.
-    // The one exception is the key test's signer frame (PEEKS-1), which the
-    // registered apps on this domain show inside theirs; it holds a throwaway key.
+    // The exceptions are the signer page (deabcb2d) and the key test's signer
+    // frame (PEEKS-1), which the registered apps on this domain show inside
+    // theirs; neither draws anything a click could be tricked into.
     const ancestors = c.var.frameAncestors as string[] | undefined
     if (ancestors) {
       c.res.headers.set(
@@ -148,6 +150,7 @@ export function createApp(): Hono<AppEnv> {
   app.route('/', reportRoutes())
   app.route('/', timingRoutes())
   app.route('/', keyTestRoutes())
+  app.route('/', signerRoutes())
   app.route('/', nip44Routes())
   app.route('/', profileRoutes())
   app.route('/', avatarRoutes())
