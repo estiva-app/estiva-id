@@ -29,6 +29,9 @@ ENV GITHUB_SHA=$RELEASE
 COPY vite.config.ts ./
 # The pages clean an error's wording with the server's own rules before it leaves the browser.
 COPY src/domain/scrub-message.ts ./src/domain/scrub-message.ts
+# The signer page (/signer) runs /sign's own rules, imported unchanged.
+COPY src/domain/policy.ts ./src/domain/policy.ts
+COPY src/nostr/event.ts ./src/nostr/event.ts
 COPY web ./web
 RUN pnpm build:web
 
