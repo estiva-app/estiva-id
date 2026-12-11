@@ -23,16 +23,28 @@ import { ErrorNotice } from './errorReports'
 interface Props {
   credentials: Credential[]
   onChange: (credentials: Credential[]) => void
+  /** Concept only (PEEKS-2): lets a story show the card right after an action. */
+  initialNotice?: Notice
 }
 
-type Notice = { tone: 'ok' | 'warn' | 'error'; text: string } | null
+export type Notice = { tone: 'ok' | 'warn' | 'error'; text: string } | null
+
+/**
+ * Concept (PEEKS-2): once a device holds the person's key, signing it out
+ * takes effect when it next reaches Estiva ID, so the notices say so.
+ */
+export const REVOKED_NOTICE = 'Passkey revoked. Sign out other devices too.'
+export const signedOutNotice = (revoked: number) =>
+  revoked === 0
+    ? 'No other devices were signed in.'
+    : `Signed out ${revoked} other device${revoked === 1 ? '' : 's'}. ${revoked === 1 ? 'It locks' : 'They lock'} when next online.`
 
 const formatDate = (iso: string) =>
   new Date(iso).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' })
 
-export function PasskeysCard({ credentials, onChange }: Props) {
+export function PasskeysCard({ credentials, onChange, initialNotice = null }: Props) {
   const [busy, setBusy] = useState<string | null>(null)
-  const [notice, setNotice] = useState<Notice>(null)
+  const [notice, setNotice] = useState<Notice>(initialNotice)
 
   const isLastPasskey = credentials.length <= 1
 
@@ -76,7 +88,7 @@ export function PasskeysCard({ credentials, onChange }: Props) {
       onChange(await listCredentials())
       setNotice({
         tone: 'ok',
-        text: 'Passkey revoked. Sign out other devices too if that one may still be signed in.',
+        text: REVOKED_NOTICE,
       })
     } catch (error) {
       setNotice({
@@ -95,10 +107,7 @@ export function PasskeysCard({ credentials, onChange }: Props) {
       const { revoked } = await revokeOtherSessions()
       setNotice({
         tone: 'ok',
-        text:
-          revoked === 0
-            ? 'No other sessions were signed in.'
-            : `Signed out ${revoked} other session${revoked === 1 ? '' : 's'}.`,
+        text: signedOutNotice(revoked),
       })
     } catch (error) {
       setNotice({

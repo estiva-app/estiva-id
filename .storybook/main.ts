@@ -13,7 +13,7 @@
 import type { StorybookConfig } from '@storybook/react-vite'
 
 const config: StorybookConfig = {
-  stories: ['../web/src/**/*.stories.@(ts|tsx)'],
+  stories: ['../web/src/**/*.mdx', '../web/src/**/*.stories.@(ts|tsx)'],
   addons: ['@storybook/addon-docs'],
   framework: '@storybook/react-vite',
   // The app's `vite.config.ts` proxies the API to the Hono process for

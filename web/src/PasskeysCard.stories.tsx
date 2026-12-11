@@ -1,5 +1,5 @@
 import type { Meta, StoryObj } from '@storybook/react-vite'
-import { PasskeysCard } from './PasskeysCard'
+import { PasskeysCard, REVOKED_NOTICE, signedOutNotice } from './PasskeysCard'
 import {
   credentials,
   phoneCredential,
@@ -64,4 +64,20 @@ export const Phone: Story = {
  */
 export const None: Story = {
   args: { credentials: [] },
+}
+
+/**
+ * Concept (PEEKS-2): after "Sign out other devices", once keys live on devices.
+ * A device that holds the key stops only when it next reaches Estiva ID, so the
+ * notice says so rather than promising "at once".
+ */
+export const AfterSignOutOthers: Story = {
+  name: 'Concept: signed out other devices',
+  args: { credentials, initialNotice: { tone: 'ok', text: signedOutNotice(2) } },
+}
+
+/** Concept (PEEKS-2): right after revoking a passkey. */
+export const AfterRevoke: Story = {
+  name: 'Concept: passkey revoked',
+  args: { credentials, initialNotice: { tone: 'ok', text: REVOKED_NOTICE } },
 }

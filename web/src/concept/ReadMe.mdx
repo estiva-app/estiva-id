@@ -1,0 +1,41 @@
+import { Meta } from '@storybook/addon-docs/blocks'
+
+<Meta title="Prototype/Keys on devices/Read me" />
+
+export const id = 'https://concept-keys-on-devices.estiva-id-storybook.pages.dev/?path=/story/'
+export const peek = 'https://concept-keys-on-devices.estiva-peek-storybook.pages.dev/?path=/story/'
+export const ship = 'https://concept-keys-on-devices.estiva-ship-storybook.pages.dev/?path=/story/'
+export const leaf = 'https://concept-keys-on-devices.estiva-leaf-storybook.pages.dev/?path=/story/'
+
+# Keys on devices: prototype
+
+What you and Katerina will see once Peek, Ship and Leaf sign on your own device. Drawn on today's screens, on the branch `concept/keys-on-devices` in Estiva ID, Peek, Ship and Leaf. Nothing works behind the buttons yet.
+
+It follows your calls of 11 December: no passphrase. A passkey that can't open the apps is replaced by your phone or a passkey in the browser's password manager, with no skip. On iPhone and Mac, each app asks for one tap on the full screen when it has no copy of its own.
+
+## The moments
+
+| Moment | What you see | Stories |
+| --- | --- | --- |
+| A new browser | Today's **Sign in** screen. Its one tap now also opens your key, so the apps open after it. | <a href={`${id}entry-signin--sign-in-default`}>Sign in</a> |
+| A browser you're still signed in on, the first time after the change | One card, **Continue to Peek**, and one tap. After that, nothing. | <a href={`${id}prototype-keys-on-devices-estiva-id--continue`}>card</a> · <a href={`${id}prototype-keys-on-devices-estiva-id--continue-waiting`}>waiting</a> · <a href={`${id}prototype-keys-on-devices-estiva-id--continue-failed`}>failed</a> |
+| A returning browser | Nothing new: the apps open as today. | none |
+| Your Windows laptop, signed in with Windows Hello | **Use another passkey**: your phone, or a passkey saved in the browser's password manager. Once per browser. | <a href={`${id}prototype-keys-on-devices-estiva-id--cant-lock`}>card</a> · <a href={`${id}prototype-keys-on-devices-estiva-id--cant-lock-phone`}>phone</a> · <a href={`${id}prototype-keys-on-devices-estiva-id--cant-lock-saving`}>saving</a> · <a href={`${id}prototype-keys-on-devices-estiva-id--cant-lock-again`}>saved in Windows Hello again</a> · <a href={`${id}prototype-keys-on-devices-estiva-id--cant-lock-unknown-store`}>store unknown</a> |
+| iPhone or Mac, an app's first open | Today's sign-in screen in that app, word for word. The button now asks for Face ID or Touch ID instead of going to Estiva ID. | Peek: <a href={`${peek}prototype-keys-on-devices-peek--first-open-on-safari`}>first open</a> · <a href={`${peek}prototype-keys-on-devices-peek--waiting`}>waiting</a> · <a href={`${peek}prototype-keys-on-devices-peek--failed`}>did not open</a><br />Ship: <a href={`${ship}prototype-keys-on-devices-ship--first-open-on-safari`}>first open</a> · <a href={`${ship}prototype-keys-on-devices-ship--waiting`}>waiting</a> · <a href={`${ship}prototype-keys-on-devices-ship--failed`}>did not open</a><br />Leaf: <a href={`${leaf}prototype-keys-on-devices-leaf--first-open-on-safari`}>first open</a> · <a href={`${leaf}prototype-keys-on-devices-leaf--waiting`}>waiting</a> · <a href={`${leaf}prototype-keys-on-devices-leaf--failed`}>did not open</a> |
+| The browser's storage cleared while an app is open | The same sign-in screen as the first open, one tap. | as above |
+| Signed out in another tab | Unchanged: today's sign-in screen. | as above |
+| Sign out | Unchanged on screen. The key on this device is wiped. | none |
+| **Your passkeys** in Estiva ID | **Sign out other devices** now says a device stops when it's next online, because the key sits on it. | <a href={`${id}account-passkeyscard--after-sign-out-others`}>signed out others</a> · <a href={`${id}account-passkeyscard--after-revoke`}>revoked</a> |
+
+If there's no passkey on a device, the browser's own sheet offers a phone, as it does today. A cancelled passkey sheet brings the button back with nothing said, as today.
+
+## Changed from today
+
+- Estiva ID: the **Continue to Peek** card, the **Use another passkey** card, and the two notices on **Your passkeys**.
+- Peek, Ship and Leaf: no new screen and no new words. Their sign-in screen's button opens the key here on iPhone and Mac.
+
+## New here
+
+Nothing. Each card is Estiva ID's own Sign in card, button and notice. The apps use the shared sign-in screen (`EntryShell`), as they do today.
+
+Copy: 13 strings, longest 10 words, 6 shortened, 1 cut (a line explaining that keys moved to the device).
