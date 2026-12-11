@@ -17,6 +17,7 @@ import { ProfileCard } from './ProfileCard'
 import { SecurityCard } from './SecurityCard'
 import { SignIn } from './SignIn'
 import { Unlock } from './Unlock'
+import { returnTo } from './returnTo'
 
 // The key test (PEEKS-1) is opened a few times on purpose, so its crypto stays
 // out of the account page's bundle.
@@ -170,6 +171,11 @@ export function App() {
 
   // The Continue card is done: back to the app that opened it, else the account.
   const leaveUnlock = useCallback(() => {
+    const back = returnTo(window.location.search, window.location.hostname)
+    if (back) {
+      window.location.assign(back)
+      return
+    }
     if (window.opener) {
       window.close()
       return
