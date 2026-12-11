@@ -16,6 +16,7 @@ import { PasskeysCard } from './PasskeysCard'
 import { ProfileCard } from './ProfileCard'
 import { SecurityCard } from './SecurityCard'
 import { SignIn } from './SignIn'
+import { Unlock } from './Unlock'
 
 // The key test (PEEKS-1) is opened a few times on purpose, so its crypto stays
 // out of the account page's bundle.
@@ -32,6 +33,7 @@ import {
   listOwnBots,
   logout,
 } from './api'
+import { openPubkey, wipe as wipeKey } from './deviceKey'
 import { reportFailure } from './errorReports'
 
 /** The account could not be read: the same line as before, and reported (PROD-5). */
@@ -113,6 +115,9 @@ export function App() {
         // with the cosmetic one.
         listOwnBots().catch(() => ({ bots: [], limit: 0 })),
       ])
+      // A key left open here for someone else goes (7c249c6b).
+      const held = await openPubkey()
+      if (held && held !== me.pubkey) await wipeKey()
       setState({
         kind: 'ready',
         me,
@@ -124,6 +129,9 @@ export function App() {
       return true
     } catch (error) {
       if (error instanceof ApiError && error.code === 'unauthenticated') {
+        // The sign-in ended (signed out, here or from another device): the key
+        // opened on this browser goes with it (7c249c6b).
+        await wipeKey()
         setState({ kind: 'signed-out' })
         return false
       }
@@ -160,6 +168,15 @@ export function App() {
     await load()
   }, [load])
 
+  // The Continue card is done: back to the app that opened it, else the account.
+  const leaveUnlock = useCallback(() => {
+    if (window.opener) {
+      window.close()
+      return
+    }
+    navigate('/')
+  }, [navigate])
+
   if (state.kind === 'loading') {
     return <div className="centered">Loading your account…</div>
   }
@@ -183,6 +200,7 @@ export function App() {
       type="button"
       className="link"
       onClick={async () => {
+        await wipeKey()
         await logout()
         setState({ kind: 'signed-out' })
       }}
@@ -197,6 +215,10 @@ export function App() {
         <KeyTest />
       </Suspense>
     )
+  }
+
+  if (path === '/unlock') {
+    return <Unlock me={me} onDone={leaveUnlock} />
   }
 
   if (path.startsWith('/admin')) {

@@ -100,6 +100,10 @@ export function logoutRoutes(): Hono<AppEnv> {
 
     if (token) await revokeSession(token)
     deleteCookie(c, SESSION_COOKIE, { path: '/' })
+    // Sign-out wipes the key opened on this browser (7c249c6b). The apps reach
+    // this only by a top-level navigation, which runs no page of ours, so the
+    // browser is told to clear Estiva ID's storage on the way through.
+    c.header('Clear-Site-Data', '"storage"')
 
     if (session) {
       await recordAudit({

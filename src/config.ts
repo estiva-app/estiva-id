@@ -47,6 +47,13 @@ const schema = z.object({
    */
   RP_ID: z.string().min(1).default('localhost'),
   RP_NAME: z.string().min(1).default('Estiva ID'),
+
+  /**
+   * Who gets their key opened on the device at sign-in (7c249c6b): `test`
+   * accounts only until Peek signs on the device, then `all` (Journal, 11 Dec
+   * 2026: no browser holds a key nothing uses). `off` hands nothing over.
+   */
+  DEVICE_KEYS: z.enum(['off', 'test', 'all']).default('test'),
   /** Allowed WebAuthn origins. More than one during a domain migration. */
   RP_ORIGINS: commaSeparated.pipe(z.array(z.string().url()).min(1)),
 

@@ -1,0 +1,232 @@
+/**
+ * The person's key on this browser (7c249c6b).
+ *
+ * why: https://github.com/estiva-app/estiva-docs/blob/main/decisions/a-persons-key-lives-only-on-their-devices-and-a-lost-key-is-replaced-not-restored.md
+ *
+ * A passkey's lock (WebAuthn PRF) opens the person's key here at sign-in. The
+ * locked copy Estiva ID keeps is made and opened only in this page: the lock
+ * itself never leaves the browser. The open key is kept in this origin's
+ * IndexedDB, sealed by a WebCrypto key the page cannot export, until sign-out.
+ * The signer (a later issue) reads it from here; nothing else does.
+ */
+import { schnorr } from '@noble/curves/secp256k1'
+import { sha256 } from '@noble/hashes/sha256'
+import { bytesToHex, hexToBytes, utf8ToBytes } from '@noble/hashes/utils'
+
+/** The lock format; the server refuses any other. */
+export const LOCK_VERSION = 1
+
+const SALT = new Uint8Array(sha256(utf8ToBytes('estiva key lock v1')))
+const INFO = new Uint8Array(utf8ToBytes('estiva key lock'))
+/** A copy on a plain ArrayBuffer, which WebCrypto's types ask for. */
+const buf = (bytes: Uint8Array) => new Uint8Array(bytes)
+const DB = 'estiva-device-key'
+const STORE = 'key'
+const ENTRY = 'current'
+
+export interface LockedCopy {
+  pubkey: string
+  version: number
+  iv: string
+  ciphertext: string
+}
+
+/** What `/auth/login/verify` and `/auth/reauth/verify` add for a tap that carried the lock. */
+export type DeviceKeyAnswer =
+  | { credential: string; locked: LockedCopy }
+  | { credential: string; handOver: { secretKey: string; pubkey: string } }
+
+/** The extension that asks a passkey for its lock. */
+export const prfRequest = () => ({ prf: { eval: { first: SALT } } })
+
+/** The lock a passkey answered with, if it did. */
+export function prfSecret(results: unknown): Uint8Array | undefined {
+  const first = (results as { prf?: { results?: { first?: ArrayBuffer | Uint8Array } } } | null)
+    ?.prf?.results?.first
+  if (!first) return undefined
+  return new Uint8Array(first instanceof Uint8Array ? first : new Uint8Array(first))
+}
+
+/** A copy of client extension results with the lock taken out, for the server. */
+export function withoutLock<T extends { clientExtensionResults?: object }>(response: T): T {
+  if (!response.clientExtensionResults) return response
+  const { prf: _drop, ...rest } = response.clientExtensionResults as Record<string, unknown>
+  return { ...response, clientExtensionResults: rest }
+}
+
+const b64u = (bytes: Uint8Array) =>
+  btoa(String.fromCharCode(...bytes))
+    .replace(/\+/g, '-')
+    .replace(/\//g, '_')
+    .replace(/=+$/, '')
+const fromB64u = (text: string) => {
+  const b64 = text.replace(/-/g, '+').replace(/_/g, '/')
+  return Uint8Array.from(atob(b64 + '='.repeat((4 - (b64.length % 4)) % 4)), (c) => c.charCodeAt(0))
+}
+
+async function lockKeyFrom(secret: Uint8Array): Promise<CryptoKey> {
+  const material = await crypto.subtle.importKey('raw', buf(secret), 'HKDF', false, ['deriveKey'])
+  return crypto.subtle.deriveKey(
+    { name: 'HKDF', hash: 'SHA-256', salt: SALT, info: INFO },
+    material,
+    { name: 'AES-GCM', length: 256 },
+    false,
+    ['encrypt', 'decrypt'],
+  )
+}
+
+/** Binds a copy to the key it holds and to its passkey, so it cannot be moved. */
+const aad = (pubkey: string, credential: string) =>
+  buf(utf8ToBytes(`estiva key lock v${LOCK_VERSION}:${pubkey}:${credential}`))
+
+export const pubkeyOf = (secretKey: Uint8Array) => bytesToHex(schnorr.getPublicKey(secretKey))
+
+export async function lock(
+  secret: Uint8Array,
+  secretKey: Uint8Array,
+  credential: string,
+): Promise<LockedCopy> {
+  const pubkey = pubkeyOf(secretKey)
+  const iv = crypto.getRandomValues(new Uint8Array(12))
+  const sealed = await crypto.subtle.encrypt(
+    { name: 'AES-GCM', iv, additionalData: aad(pubkey, credential) },
+    await lockKeyFrom(secret),
+    buf(secretKey),
+  )
+  return { pubkey, version: LOCK_VERSION, iv: b64u(iv), ciphertext: b64u(new Uint8Array(sealed)) }
+}
+
+/** Open a locked copy; throws when the lock, the passkey or the key do not match. */
+export async function open(
+  secret: Uint8Array,
+  copy: LockedCopy,
+  credential: string,
+): Promise<Uint8Array> {
+  if (copy.version !== LOCK_VERSION) throw new Error('Unknown lock version')
+  const plain = new Uint8Array(
+    await crypto.subtle.decrypt(
+      { name: 'AES-GCM', iv: fromB64u(copy.iv), additionalData: aad(copy.pubkey, credential) },
+      await lockKeyFrom(secret),
+      fromB64u(copy.ciphertext),
+    ),
+  )
+  if (pubkeyOf(plain) !== copy.pubkey) throw new Error('The locked copy holds another key')
+  return plain
+}
+
+// --- Kept on this browser -----------------------------------------------------
+
+interface Entry {
+  pubkey: string
+  seal: CryptoKey
+  iv: Uint8Array
+  sealed: ArrayBuffer
+}
+
+function db(): Promise<IDBDatabase> {
+  return new Promise((resolve, reject) => {
+    const request = indexedDB.open(DB, 1)
+    request.onupgradeneeded = () => request.result.createObjectStore(STORE)
+    request.onsuccess = () => resolve(request.result)
+    request.onerror = () => reject(request.error)
+  })
+}
+
+async function run<T>(
+  mode: IDBTransactionMode,
+  op: (store: IDBObjectStore) => IDBRequest,
+): Promise<T> {
+  const conn = await db()
+  try {
+    return await new Promise<T>((resolve, reject) => {
+      const request = op(conn.transaction(STORE, mode).objectStore(STORE))
+      request.onsuccess = () => resolve(request.result as T)
+      request.onerror = () => reject(request.error)
+    })
+  } finally {
+    conn.close()
+  }
+}
+
+/** Keep the open key here, sealed by a key this page can use but never export. */
+export async function keep(secretKey: Uint8Array): Promise<string> {
+  const seal = await crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, false, [
+    'encrypt',
+    'decrypt',
+  ])
+  const iv = crypto.getRandomValues(new Uint8Array(12))
+  const sealed = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, seal, buf(secretKey))
+  const pubkey = pubkeyOf(secretKey)
+  await run('readwrite', (store) => store.put({ pubkey, seal, iv, sealed } satisfies Entry, ENTRY))
+  return pubkey
+}
+
+/** Whose key is open on this browser, if any. */
+export async function openPubkey(): Promise<string | undefined> {
+  try {
+    const entry = await run<Entry | undefined>('readonly', (store) => store.get(ENTRY))
+    return entry?.pubkey
+  } catch {
+    return undefined
+  }
+}
+
+/** Forget the key on this browser. */
+export async function wipe(): Promise<void> {
+  try {
+    await run('readwrite', (store) => store.delete(ENTRY))
+  } catch {
+    // No store means nothing to wipe.
+  }
+}
+
+/**
+ * Whether to ask a passkey for its lock at sign-in. Until the key opens on
+ * everyone's devices, only a browser marked for it asks (test accounts and the
+ * production probe): asking makes Windows Hello fail the whole prompt for a
+ * passkey not made to lock (PEEKS-1), and the card for that is the can't-lock
+ * issue's.
+ */
+export function asksForLock(mode: string | undefined): boolean {
+  if (mode === 'all') return true
+  if (mode !== 'test') return false
+  try {
+    return localStorage.getItem('estiva.deviceKeys') === 'try'
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Act on what the server answered a tap that carried the lock: open the locked
+ * copy, or lock the handed-over key and give Estiva ID the copy. Either way the
+ * key is kept here only if it is the signed-in person's.
+ */
+export async function receive(
+  answer: DeviceKeyAnswer,
+  secret: Uint8Array,
+  signedIn: string,
+  saveCopy: (credential: string, copy: LockedCopy) => Promise<unknown>,
+): Promise<void> {
+  if ('locked' in answer) {
+    const secretKey = await open(secret, answer.locked, answer.credential)
+    try {
+      if (pubkeyOf(secretKey) !== signedIn) throw new Error('The key is not the signed-in person’s')
+      await keep(secretKey)
+    } finally {
+      secretKey.fill(0)
+    }
+    return
+  }
+  const secretKey = hexToBytes(answer.handOver.secretKey)
+  try {
+    const pubkey = pubkeyOf(secretKey)
+    if (pubkey !== answer.handOver.pubkey || pubkey !== signedIn) {
+      throw new Error('The key handed over is not the signed-in person’s')
+    }
+    await keep(secretKey)
+    await saveCopy(answer.credential, await lock(secret, secretKey, answer.credential))
+  } finally {
+    secretKey.fill(0)
+  }
+}

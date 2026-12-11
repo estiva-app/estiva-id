@@ -56,12 +56,14 @@ export async function insertCredential(input: {
   backedUp: boolean
   deviceType?: string | undefined
   nickname?: string | undefined
+  /** False for a passkey that may never open the person's key (recovery; 7c249c6b). */
+  opensKey?: boolean
 }): Promise<string> {
   const row = await queryOne<{ id: string }>(
     `insert into webauthn_credentials
        (user_id, credential_id, public_key, sign_count, transports, aaguid,
-        backed_up, device_type, nickname)
-     values ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+        backed_up, device_type, nickname, opens_key)
+     values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
      returning id`,
     [
       input.userId,
@@ -73,6 +75,7 @@ export async function insertCredential(input: {
       input.backedUp,
       input.deviceType ?? null,
       input.nickname ?? null,
+      input.opensKey ?? true,
     ],
   )
   if (!row) throw new Error('credential insert returned no row')
