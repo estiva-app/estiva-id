@@ -45,8 +45,9 @@ export function mountTap(root: HTMLElement, document: Document = globalThis.docu
   const style = document.createElement('style')
   style.textContent =
     'html,body{margin:0;height:100%;background:transparent}' +
-    'button{font:inherit;font-weight:600;width:100%;height:100%;min-height:44px;border:0;border-radius:8px;' +
-    'background:#111;color:#fff;cursor:pointer}button:disabled{opacity:.6;cursor:default}'
+    'button{font:600 14px system-ui,-apple-system,sans-serif;width:100%;height:100%;border:0;border-radius:8px;' +
+    'background:#111;color:#fff;cursor:pointer}button:disabled{opacity:.6;cursor:default}' +
+    '@media(prefers-color-scheme:dark){button{background:#fff;color:#111}}'
   document.head.appendChild(style)
   const button = document.createElement('button')
   button.type = 'button'
@@ -58,7 +59,7 @@ export function mountTap(root: HTMLElement, document: Document = globalThis.docu
     button.disabled = outcome === 'opened'
     note.textContent =
       outcome === 'failed'
-        ? 'Couldn’t continue. Try again.'
+        ? 'That sign-in did not complete. Try again.'
         : outcome === 'signed-out'
           ? 'Sign in again to continue.'
           : ''

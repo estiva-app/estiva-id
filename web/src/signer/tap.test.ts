@@ -66,7 +66,7 @@ describe('the passkey button inside an app on Safari', () => {
     api.tapAndOpenKey.mockResolvedValue({ result: {}, opened: false })
     await button.click()
     expect(button.disabled).toBe(false)
-    expect(button.note.textContent).toBe('Couldn’t continue. Try again.')
+    expect(button.note.textContent).toBe('That sign-in did not complete. Try again.')
   })
 
   it('tells a signed-out person to sign in instead of letting them click for nothing', async () => {
