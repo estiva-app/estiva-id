@@ -1,0 +1,141 @@
+/**
+ * The signer page in an app's frame (deabcb2d): it wipes the key only when the
+ * sign-in has definitely ended or is another person's, answers a request held
+ * as "locked" once the key opens, and never answers an address that is not a
+ * registered app.
+ */
+import { schnorr } from '@noble/curves/secp256k1'
+import { bytesToHex } from '@noble/hashes/utils'
+import { describe, expect, it, vi } from 'vitest'
+import type { SignerApp } from '../../../src/domain/signer-apps'
+import { type FrameDeps, type LimitsAnswer, SignerFrame } from './frame'
+import type { Limits, OpenKey, Reply } from './signer'
+
+const secretKey = schnorr.utils.randomPrivateKey()
+const pubkey = bytesToHex(schnorr.getPublicKey(secretKey))
+const PEEK = 'https://peek.estiva.app'
+
+const peek: SignerApp = {
+  origin: PEEK,
+  clientId: 'estiva-peek',
+  name: 'Estiva Peek',
+  allowedKinds: [1],
+  nip98UrlPrefixes: [],
+  relayAuthUrls: [],
+  status: 'active',
+}
+const limits: Limits = {
+  pubkey,
+  deviceKeys: true,
+  deployment: { nip98UrlPrefixes: [], relayAuthUrls: [] },
+  apps: [peek],
+}
+
+function setup(first: LimitsAnswer, open: OpenKey | undefined) {
+  let answerNext = first
+  let key = open
+  const posts: { reply: Reply; origin: string }[] = []
+  const wipe = vi.fn(async () => {
+    key = undefined
+  })
+  const deps: FrameDeps = {
+    fetchLimits: async () => answerNext,
+    openKey: async () => key,
+    wipe,
+    unlockUrl: (app) => `https://id.estiva.app/unlock?app=${app}`,
+    post: (reply, origin) => posts.push({ reply, origin }),
+  }
+  return {
+    frame: new SignerFrame(deps),
+    posts,
+    wipe,
+    next: (a: LimitsAnswer) => {
+      answerNext = a
+    },
+    open: (k: OpenKey | undefined) => {
+      key = k
+    },
+  }
+}
+
+const signIn: LimitsAnswer = { kind: 'signed-in', limits }
+const signRequest = (id = 'r1') => ({
+  id,
+  method: 'sign_event',
+  params: [JSON.stringify({ kind: 1, content: 'hi' })],
+})
+
+describe('checking the sign-in', () => {
+  it('wipes the key when Estiva ID says the sign-in has ended', async () => {
+    const t = setup({ kind: 'signed-out' }, { pubkey, secretKey })
+    await t.frame.check()
+    expect(t.wipe).toHaveBeenCalled()
+    await t.frame.handle(signRequest(), PEEK)
+    expect(t.posts).toEqual([{ reply: { id: 'r1', error: 'not_signed_in' }, origin: PEEK }])
+  })
+
+  it('keeps the key when Estiva ID cannot be reached, offline or failing', async () => {
+    const t = setup(signIn, { pubkey, secretKey })
+    await t.frame.check()
+    t.next({ kind: 'unknown' })
+    await t.frame.check()
+    expect(t.wipe).not.toHaveBeenCalled()
+    await t.frame.handle(signRequest(), PEEK)
+    expect('result' in (t.posts[0]?.reply ?? {})).toBe(true)
+  })
+
+  it('wipes a key that is another person’s', async () => {
+    const other = schnorr.utils.randomPrivateKey()
+    const t = setup(signIn, { pubkey: bytesToHex(schnorr.getPublicKey(other)), secretKey: other })
+    await t.frame.check()
+    expect(t.wipe).toHaveBeenCalled()
+  })
+
+  it('stops signing in a tab left open once a later check finds the sign-in ended', async () => {
+    const t = setup(signIn, { pubkey, secretKey })
+    await t.frame.handle(signRequest('before'), PEEK)
+    t.next({ kind: 'signed-out' })
+    await t.frame.check()
+    await t.frame.handle(signRequest('after'), PEEK)
+    expect(t.posts.map((p) => p.reply)).toEqual([
+      expect.objectContaining({ id: 'before', result: expect.any(String) }),
+      { id: 'after', error: 'not_signed_in' },
+    ])
+  })
+})
+
+describe('a request held while the key is locked', () => {
+  it('is answered with its own id once the key opens, after one challenge', async () => {
+    const t = setup(signIn, undefined)
+    await t.frame.handle(signRequest('held'), PEEK)
+    expect(t.posts[0]?.reply).toMatchObject({ id: 'held', result: 'auth_url' })
+
+    // A check before the key opens says nothing more.
+    await t.frame.check()
+    expect(t.posts).toHaveLength(1)
+
+    t.open({ pubkey, secretKey })
+    await t.frame.check()
+    expect(t.posts).toHaveLength(2)
+    const signed = JSON.parse((t.posts[1]?.reply as { result: string }).result)
+    expect(t.posts[1]?.reply.id).toBe('held')
+    expect(signed.pubkey).toBe(pubkey)
+  })
+
+  it('is refused as signed out if the sign-in ends while it waits', async () => {
+    const t = setup(signIn, undefined)
+    await t.frame.handle(signRequest('held'), PEEK)
+    t.next({ kind: 'signed-out' })
+    await t.frame.check()
+    expect(t.posts[1]).toEqual({ reply: { id: 'held', error: 'not_signed_in' }, origin: PEEK })
+  })
+})
+
+describe('who gets an answer', () => {
+  it('answers nothing to an address that is not a registered app', async () => {
+    const t = setup(signIn, { pubkey, secretKey })
+    await t.frame.handle(signRequest(), 'https://evil.example')
+    await t.frame.handle({ id: 'p', method: 'get_public_key' }, 'https://preview.peek.pages.dev')
+    expect(t.posts).toEqual([])
+  })
+})
