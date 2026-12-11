@@ -7,15 +7,16 @@
  *   pass straight through, but this browser holds no key yet (the first open
  *   after the change, or the browser's storage was cleared). One tap opens it.
  * - `cant-lock`: they signed in with a passkey that can't lock a key (Windows
- *   Hello, PEEKS-1). Decided 11 Dec: they use their phone by code or save a
- *   passkey in the browser's password manager, with no skip.
+ *   Hello, PEEKS-1). Decided 11 Dec: they choose another passkey (a phone, a
+ *   security key, a password manager) or save one in the browser's password
+ *   manager, with no skip.
  *
  * Built from SignIn's own card, button and notice; nothing new here.
  */
 import { ErrorNotice } from './errorReports'
 
 export type KeyStage = 'continue' | 'cant-lock'
-export type KeyBusy = 'passkey' | 'phone' | 'browser' | null
+export type KeyBusy = 'passkey' | 'other' | 'browser' | null
 
 interface Props {
   stage: KeyStage
@@ -26,7 +27,8 @@ interface Props {
   busy?: KeyBusy
   error?: string | null
   onPasskey?: () => void
-  onPhone?: () => void
+  /** Opens the browser's own passkey sheet: a phone, a security key, a password manager. */
+  onOther?: () => void
   onSaveInBrowser?: () => void
 }
 
@@ -37,7 +39,7 @@ export function KeyOnDevice({
   busy = null,
   error = null,
   onPasskey,
-  onPhone,
+  onOther,
   onSaveInBrowser,
 }: Props) {
   return (
@@ -70,8 +72,8 @@ export function KeyOnDevice({
           {error && <ErrorNotice failure="sign-in-failed">{error}</ErrorNotice>}
 
           <div className="row" style={{ marginTop: '1rem', gap: '1rem' }}>
-            <button type="button" className="primary" onClick={onPhone} disabled={busy !== null}>
-              {busy === 'phone' ? 'Waiting for your phone…' : 'Use your phone'}
+            <button type="button" className="primary" onClick={onOther} disabled={busy !== null}>
+              {busy === 'other' ? 'Waiting for your passkey…' : 'Choose another passkey'}
             </button>
             <button
               type="button"

@@ -44,8 +44,8 @@ export const ContinueFailed: Story = {
 
 /**
  * Signed in with Windows Hello, which can't lock a key (PEEKS-1). No skip
- * (Miky, 11 Dec): Peek opens after the phone or a passkey saved in the
- * browser's password manager. Once per browser.
+ * (Miky, 11 Dec): Peek opens after another passkey (a phone, a security
+ * key, a password manager) or one saved here. Once per browser.
  */
 export const CantLock: Story = {
   name: "Passkey can't open the apps",
@@ -58,10 +58,13 @@ export const CantLockUnknownStore: Story = {
   args: { stage: 'cant-lock' },
 }
 
-/** "Use your phone": the browser's own QR-code sheet is open. */
-export const CantLockPhone: Story = {
-  name: "Passkey can't open the apps: waiting for the phone",
-  args: { stage: 'cant-lock', store: 'Windows Hello', busy: 'phone' },
+/**
+ * "Choose another passkey": the browser's own sheet is open, offering what this
+ * device knows: a phone by code, a security key, a passkey in a password manager.
+ */
+export const CantLockChoosing: Story = {
+  name: "Passkey can't open the apps: choosing another",
+  args: { stage: 'cant-lock', store: 'Windows Hello', busy: 'other' },
 }
 
 /** "Save a passkey in this browser": the browser asks where to save it. */
@@ -76,6 +79,6 @@ export const CantLockAgain: Story = {
   args: {
     stage: 'cant-lock',
     store: 'Windows Hello',
-    error: "That one can't either. Try your phone.",
+    error: "That one can't either. Choose another.",
   },
 }
