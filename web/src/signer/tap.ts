@@ -11,10 +11,12 @@
  * (`frame-ancestors`); it asks for the person's own passkey and opens only
  * their own key.
  */
+import { openPubkey } from '../deviceKey'
+
 /** The label on Peek's sign-in button today (`CONTINUE_LABEL` in `@estiva-app/identity`). */
 const CONTINUE_LABEL = 'Continue with passkey'
 
-type Outcome = 'opened' | 'cancelled' | 'failed'
+type Outcome = 'opened' | 'cancelled' | 'failed' | 'signed-out'
 
 const cancelled = (error: unknown) =>
   error instanceof DOMException && (error.name === 'NotAllowedError' || error.name === 'AbortError')
@@ -23,6 +25,8 @@ async function tapAndOpen(): Promise<Outcome> {
   try {
     const { getMe, reauthOptions, reauthVerify, tapAndOpenKey } = await import('../api')
     const me = await getMe()
+    // Already open for this person (another tab opened it): nothing to ask.
+    if (me.pubkey && (await openPubkey()) === me.pubkey) return 'opened'
     const { opened } = await tapAndOpenKey(
       await reauthOptions(),
       true,
@@ -31,6 +35,7 @@ async function tapAndOpen(): Promise<Outcome> {
     )
     return opened ? 'opened' : 'failed'
   } catch (error) {
+    if ((error as { status?: number })?.status === 401) return 'signed-out'
     return cancelled(error) ? 'cancelled' : 'failed'
   }
 }
@@ -49,8 +54,17 @@ export function mountTap(root: HTMLElement, document: Document = globalThis.docu
   button.addEventListener('click', async () => {
     button.disabled = true
     const outcome = await tapAndOpen()
-    // A cancelled sheet brings the button back with nothing said.
+    // A cancelled sheet brings the button back with nothing said; a failure says so.
     button.disabled = outcome === 'opened'
+    note.textContent =
+      outcome === 'failed'
+        ? 'Couldn’t continue. Try again.'
+        : outcome === 'signed-out'
+          ? 'Sign in again to continue.'
+          : ''
   })
-  root.appendChild(button)
+  const note = document.createElement('div')
+  note.setAttribute('role', 'status')
+  note.style.cssText = 'font:12px system-ui;text-align:center;margin-top:4px'
+  root.append(button, note)
 }

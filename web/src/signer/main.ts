@@ -21,7 +21,11 @@ async function fetchLimits(): Promise<LimitsAnswer> {
 const tapFrame = window.parent !== window && new URLSearchParams(location.search).get('tap') === '1'
 
 if (tapFrame) {
-  void import('./tap').then(({ mountTap }) => mountTap(document.body))
+  void import('./tap')
+    .then(({ mountTap }) => mountTap(document.body))
+    .catch(() => {
+      document.body.textContent = 'Couldn’t load. Reload the page.'
+    })
 } else if (window.parent !== window) {
   const signer = new SignerFrame({
     fetchLimits,

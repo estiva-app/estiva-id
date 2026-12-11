@@ -11,14 +11,20 @@ const api = vi.hoisted(() => ({
   tapAndOpenKey: vi.fn(),
 }))
 vi.mock('../api', () => api)
+const held = vi.hoisted(() => ({
+  openPubkey: vi.fn(async (): Promise<string | undefined> => undefined),
+}))
+vi.mock('../deviceKey', () => held)
 
 import { mountTap } from './tap'
 
 function page() {
+  const note = { textContent: '', style: {} as Record<string, string>, setAttribute() {} }
   const button = {
     type: '',
     textContent: '',
     disabled: false,
+    note,
     click: async () => {},
     addEventListener(_: string, run: () => Promise<void>) {
       this.click = run
@@ -26,17 +32,16 @@ function page() {
   }
   const document = {
     head: { appendChild() {} },
-    createElement: (tag: string) => (tag === 'button' ? button : { textContent: '' }),
+    createElement: (tag: string) =>
+      tag === 'button' ? button : tag === 'div' ? note : { textContent: '' },
   }
-  const root = { appendChild() {} }
-  mountTap(root as never, document as never)
+  mountTap({ append() {} } as never, document as never)
   return button
 }
 
 describe('the passkey button inside an app on Safari', () => {
-  it('says what the app’s own sign-in screen says, and asks for the passkey with the lock when tapped', async () => {
+  it('asks for the passkey with the lock when tapped, and leaves nothing to tap once the key is open', async () => {
     const button = page()
-    expect(button.textContent).toBe('Continue with passkey')
     api.tapAndOpenKey.mockResolvedValue({ result: {}, opened: true })
     await button.click()
     expect(api.tapAndOpenKey).toHaveBeenCalledWith(
@@ -45,7 +50,6 @@ describe('the passkey button inside an app on Safari', () => {
       api.reauthVerify,
       expect.any(Function),
     )
-    // The key is open: nothing left to tap.
     expect(button.disabled).toBe(true)
   })
 
@@ -54,12 +58,31 @@ describe('the passkey button inside an app on Safari', () => {
     api.tapAndOpenKey.mockRejectedValue(new DOMException('cancelled', 'NotAllowedError'))
     await button.click()
     expect(button.disabled).toBe(false)
+    expect(button.note.textContent).toBe('')
   })
 
-  it('brings the button back when the key did not open, so the person can try again', async () => {
+  it('says so, and lets the person try again, when the key did not open', async () => {
     const button = page()
     api.tapAndOpenKey.mockResolvedValue({ result: {}, opened: false })
     await button.click()
     expect(button.disabled).toBe(false)
+    expect(button.note.textContent).toBe('Couldn’t continue. Try again.')
+  })
+
+  it('tells a signed-out person to sign in instead of letting them click for nothing', async () => {
+    const button = page()
+    api.getMe.mockRejectedValueOnce(Object.assign(new Error('no session'), { status: 401 }))
+    await button.click()
+    expect(button.note.textContent).toBe('Sign in again to continue.')
+    expect(button.disabled).toBe(false)
+  })
+
+  it('asks for no second tap when the key is already open for this person', async () => {
+    const button = page()
+    api.tapAndOpenKey.mockClear()
+    held.openPubkey.mockResolvedValueOnce('a'.repeat(64))
+    await button.click()
+    expect(api.tapAndOpenKey).not.toHaveBeenCalled()
+    expect(button.disabled).toBe(true)
   })
 })
