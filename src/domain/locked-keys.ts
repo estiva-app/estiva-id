@@ -86,17 +86,32 @@ export async function findLockedCopy(
  */
 export async function saveLockedCopy(
   userId: string,
+  sessionId: string,
   credentialRowId: string,
   copy: LockedCopy,
 ): Promise<'saved' | 'kept' | 'refused'> {
   if (copy.version !== LOCKED_KEY_VERSION) return 'refused'
+  // Only the browser that was just handed the key for this passkey, in this
+  // session, may keep a copy: anything else could plant a copy nobody can open
+  // and stop the passkey ever being handed the key. A copy of a key the person
+  // no longer holds is replaced; a copy of the current one stands.
   const result = await query(
     `insert into locked_keys (credential_row_id, user_id, pubkey, version, iv, ciphertext)
      select c.id, c.user_id, $3, $4, $5, $6
        from webauthn_credentials c
        join user_keys k on k.user_id = c.user_id and k.pubkey = $3 and k.status = 'active'
       where c.id = $2 and c.user_id = $1 and c.revoked_at is null and c.opens_key
-     on conflict (credential_row_id) do nothing`,
+        and exists (
+          select 1 from audit_events a
+           where a.actor_user_id = $1
+             and a.action = 'key.handed_over' and a.outcome = 'success'
+             and a.detail->>'sessionId' = $7
+             and a.detail->>'credentialRowId' = $2::text
+             and a.occurred_at > now() - interval '15 minutes')
+     on conflict (credential_row_id) do update
+        set pubkey = excluded.pubkey, version = excluded.version, iv = excluded.iv,
+            ciphertext = excluded.ciphertext, created_at = now()
+      where locked_keys.pubkey <> excluded.pubkey`,
     [
       userId,
       credentialRowId,
@@ -104,6 +119,7 @@ export async function saveLockedCopy(
       copy.version,
       fromB64u(copy.iv),
       fromB64u(copy.ciphertext),
+      sessionId,
     ],
   )
   if ((result.rowCount ?? 0) > 0) return 'saved'
@@ -121,24 +137,40 @@ export async function credentialOpensKey(credentialRowId: string): Promise<boole
 }
 
 /**
- * Whether a passkey being added may open the key: only if the person already
- * has one that may. After a recovery every earlier passkey is retired, so what
- * the recovered sign-in adds stays as unable as it is. A first passkey from an
- * invite has no other and may.
+ * Whether a passkey added from this session may open the key: the same as the
+ * passkey that signed the session in. A recovered sign-in's passkey may not,
+ * so nothing it adds may either, however few passkeys are left. A session no
+ * passkey signed in (a test account's) may.
  */
-export async function newCredentialOpensKey(userId: string): Promise<boolean> {
-  const row = await queryOne<{ total: number; opening: number }>(
-    `select count(*)::int as total, count(*) filter (where opens_key)::int as opening
-       from webauthn_credentials where user_id = $1 and revoked_at is null`,
+export async function sessionOpensKey(sessionId: string): Promise<boolean> {
+  const row = await queryOne<{ opens_key: boolean | null }>(
+    `select c.opens_key
+       from sessions s left join webauthn_credentials c on c.id = s.credential_id
+      where s.id = $1`,
+    [sessionId],
+  )
+  return row ? (row.opens_key ?? true) : false
+}
+
+/**
+ * Whether an invite's passkey may open the key: only the person's first. An
+ * invite to an account whose passkeys are all gone is a recovery by other
+ * means, and restores the sign-in, never the key.
+ */
+export async function firstEnrolment(userId: string): Promise<boolean> {
+  const row = await queryOne<{ any: boolean }>(
+    'select exists (select 1 from webauthn_credentials where user_id = $1) as any',
     [userId],
   )
-  return !row || row.total === 0 || row.opening > 0
+  return row ? !row.any : false
 }
 
 /**
  * The person's secret key, as hex, for the browser to lock with the passkey
  * just tapped. Only for a passkey that may open the key and has no locked copy
- * yet; the caller has verified that tap in the same request.
+ * yet; the caller has verified that tap in the same request. A browser whose
+ * copy never arrives is handed the key again at its next tap: acceptable while
+ * Estiva ID still holds the key itself, and each hand-over is audited.
  */
 export async function handOverSecretKey(
   userId: string,

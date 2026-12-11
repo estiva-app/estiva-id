@@ -71,9 +71,10 @@ import {
   type LockedCopy,
   deviceKeysFor,
   findLockedCopy,
+  firstEnrolment,
   handOverSecretKey,
-  newCredentialOpensKey,
   saveLockedCopy,
+  sessionOpensKey,
 } from '../../domain/locked-keys.js'
 import { publishProfile, saveProfile } from '../../domain/profile.js'
 import {
@@ -269,6 +270,8 @@ async function deviceKeyAnswer(
   body: unknown,
   userId: string,
   credentialRowId: string,
+  /** The sign-in the key goes to, for the audit row. */
+  sessionId: string,
 ): Promise<DeviceKeyAnswer | undefined> {
   const canLock = (body as { canLock?: unknown } | null)?.canLock === true
   if (!canLock || !(await deviceKeysFor(userId))) return undefined
@@ -282,7 +285,7 @@ async function deviceKeyAnswer(
     action: 'key.handed_over',
     outcome: 'success',
     subjectPubkey: handOver.pubkey,
-    detail: { credentialRowId, sessionId: c.get('session')?.id ?? null },
+    detail: { credentialRowId, sessionId },
     requestId: c.get('requestId'),
   })
   return { credential: credentialRowId, handOver }
@@ -340,6 +343,7 @@ export function authRoutes(): Hono<AppEnv> {
       challenge: options.challenge,
       ceremony: 'registration',
       userId: user.id,
+      opensKey: await firstEnrolment(user.id),
     })
     return c.json(options)
   })
@@ -380,8 +384,9 @@ export function authRoutes(): Hono<AppEnv> {
       aaguid: info.aaguid,
       backedUp: info.credentialBackedUp,
       deviceType: info.credentialDeviceType,
-      // A passkey added from a recovered sign-in stays unable to open the key.
-      opensKey: await newCredentialOpensKey(claimed.userId),
+      // Decided when the challenge was issued: a passkey added from a
+      // recovered sign-in stays unable to open the key.
+      opensKey: claimed.opensKey,
     })
 
     // Burned only now: a passkey exists, so the link has done its job. An
@@ -790,7 +795,7 @@ export function authRoutes(): Hono<AppEnv> {
     }
 
     await recordCredentialUse(stored.id, verification.authenticationInfo.newCounter)
-    const [pubkey, { token, expiresAt }] = await Promise.all([
+    const [pubkey, { id: sessionId, token, expiresAt }] = await Promise.all([
       getActivePubkey(user.id),
       createSession({
         userId: user.id,
@@ -810,7 +815,7 @@ export function authRoutes(): Hono<AppEnv> {
     })
 
     setSessionCookie(c, token, expiresAt)
-    const deviceKey = await deviceKeyAnswer(c, response, user.id, stored.id)
+    const deviceKey = await deviceKeyAnswer(c, response, user.id, stored.id, sessionId)
     return c.json({ verified: true, pubkey, ...(deviceKey ? { deviceKey } : {}) })
   })
 
@@ -829,8 +834,11 @@ export function authRoutes(): Hono<AppEnv> {
     })
     deleteCookie(c, SESSION_COOKIE, { path: '/' })
     // The key opened on this browser goes with the sign-in (7c249c6b); the page
-    // wipes it too, this covers a page that dies first.
-    c.header('Clear-Site-Data', '"storage"')
+    // wipes it too, this covers a page that dies first. Only for a person
+    // whose key opens on their device, so nobody else's storage is touched.
+    if (!session.delegate && (await deviceKeysFor(session.userId))) {
+      c.header('Clear-Site-Data', '"storage"')
+    }
     return c.json({ ok: true })
   })
 
@@ -917,7 +925,7 @@ export function authRoutes(): Hono<AppEnv> {
       detail: { credentialRowId: stored.id },
       requestId: c.get('requestId'),
     })
-    const deviceKey = await deviceKeyAnswer(c, response, session.userId, stored.id)
+    const deviceKey = await deviceKeyAnswer(c, response, session.userId, stored.id, session.id)
     return c.json({ verified: true, ...(deviceKey ? { deviceKey } : {}) })
   })
 
@@ -937,10 +945,15 @@ export function authRoutes(): Hono<AppEnv> {
     }),
   })
   routes.post('/me/locked-key', requireSession, requireRecentTap, async (c) => {
-    const { userId } = c.get('session')
+    const { userId, id: sessionId } = c.get('session')
     const parsed = lockedCopySchema.safeParse(await c.req.json().catch(() => null))
     if (!parsed.success) throw badRequest('Expected { credential, copy }')
-    const outcome = await saveLockedCopy(userId, parsed.data.credential, parsed.data.copy)
+    const outcome = await saveLockedCopy(
+      userId,
+      sessionId,
+      parsed.data.credential,
+      parsed.data.copy,
+    )
     if (outcome === 'refused') throw forbidden('That passkey cannot keep a locked key')
     if (outcome === 'saved') {
       await recordAudit({
@@ -960,7 +973,7 @@ export function authRoutes(): Hono<AppEnv> {
   // (AUT-2). Guarding the options is enough: `/auth/register/verify` redeems
   // only a challenge issued here, for this user, within its five minutes.
   routes.post('/auth/credentials/options', requireSession, requireRecentTap, async (c) => {
-    const { userId } = c.get('session')
+    const { userId, id: sessionId } = c.get('session')
     const existing = await listActiveCredentials(userId)
     const user = await findUserById(userId)
 
@@ -980,7 +993,12 @@ export function authRoutes(): Hono<AppEnv> {
       })),
     })
 
-    await storeChallenge({ challenge: options.challenge, ceremony: 'registration', userId })
+    await storeChallenge({
+      challenge: options.challenge,
+      ceremony: 'registration',
+      userId,
+      opensKey: await sessionOpensKey(sessionId),
+    })
     return c.json(options)
   })
 
@@ -1047,11 +1065,12 @@ export function authRoutes(): Hono<AppEnv> {
 
     // Revoking your only passkey locks you out of your own identity, and Stage 1
     // has no recovery flow yet. Refusing is kinder than a support incident.
-    if ((await countActiveCredentials(userId)) <= 1) {
+    // Checked and revoked in one transaction (7c249c6b's review).
+    const revoked = await revokeCredential(userId, credentialRowId)
+    if (revoked === 'gone') throw notFound('No such credential')
+    if (revoked === 'last') {
       throw conflict('Cannot revoke your only passkey. Enrol another device first.')
     }
-
-    await revokeCredential(userId, credentialRowId)
 
     await recordAudit({
       actorType: 'user',

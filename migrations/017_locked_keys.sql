@@ -34,6 +34,12 @@ create index locked_keys_user_idx on locked_keys (user_id);
 alter table webauthn_credentials
   add column opens_key boolean not null default true;
 
+-- Decided when the registration challenge is issued, from the passkey that
+-- signed the session in (or a first enrolment from an invite), and carried to
+-- the passkey the challenge makes. Never from a count of what is left.
+alter table webauthn_challenges
+  add column opens_key boolean not null default false;
+
 -- Revoking a passkey deletes its locked copy, whichever path revokes it.
 create function locked_keys_drop_on_revoke() returns trigger
   language plpgsql as $$

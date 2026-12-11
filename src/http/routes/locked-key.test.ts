@@ -56,7 +56,17 @@ async function signIn(device: SoftwareAuthenticator, canLock: boolean) {
     ...(canLock ? { canLock: true } : {}),
   })
   expect(response.status).toBe(200)
-  return { body: (await response.json()) as Record<string, any>, cookie: sessionCookie(response) }
+  return { body: (await response.json()) as TapAnswer, cookie: sessionCookie(response) }
+}
+
+/** What the browser gets back from a sign-in tap. */
+interface TapAnswer {
+  verified: boolean
+  deviceKey?: {
+    credential: string
+    handOver?: { secretKey: string; pubkey: string }
+    locked?: { pubkey: string; version: number; iv: string; ciphertext: string }
+  }
 }
 
 /** A copy the browser would make; the server only stores and returns it. */
@@ -83,7 +93,7 @@ beforeEach(async () => {
 })
 
 afterEach(() => {
-  delete process.env.DEVICE_KEYS
+  Reflect.deleteProperty(process.env, 'DEVICE_KEYS')
   resetConfigForTests()
 })
 
@@ -95,9 +105,9 @@ describe('the sign-in tap opens the key', () => {
   it('hands the key over once, for a passkey with no locked copy, and it is the signed-in person’s', async () => {
     const { device, pubkey } = await register('ada@example.test')
     const { body } = await signIn(device, true)
-    expect(body.deviceKey.handOver.pubkey).toBe(pubkey)
-    expect(body.deviceKey.locked).toBeUndefined()
-    const secret = Buffer.from(body.deviceKey.handOver.secretKey, 'hex')
+    expect(body.deviceKey?.handOver?.pubkey).toBe(pubkey)
+    expect(body.deviceKey?.locked).toBeUndefined()
+    const secret = Buffer.from(body.deviceKey?.handOver?.secretKey ?? '', 'hex')
     expect(Buffer.from(schnorr.getPublicKey(secret)).toString('hex')).toBe(pubkey)
   })
 
@@ -106,14 +116,14 @@ describe('the sign-in tap opens the key', () => {
     const first = await signIn(device, true)
     const saved = await post(
       '/me/locked-key',
-      { credential: first.body.deviceKey.credential, copy: copyFor(pubkey) },
+      { credential: first.body.deviceKey?.credential, copy: copyFor(pubkey) },
       first.cookie,
     )
     expect(saved.status).toBe(200)
 
     const { body } = await signIn(device, true)
-    expect(body.deviceKey.handOver).toBeUndefined()
-    expect(body.deviceKey.locked).toEqual(copyFor(pubkey))
+    expect(body.deviceKey?.handOver).toBeUndefined()
+    expect(body.deviceKey?.locked).toEqual(copyFor(pubkey))
   })
 
   it('gives nothing to a tap that carried no lock', async () => {
@@ -129,7 +139,7 @@ describe('the sign-in tap opens the key', () => {
     expect((await signIn(device, true)).body.deviceKey).toBeUndefined()
 
     await query("update users set test_account = true where email = 'ada@example.test'")
-    expect((await signIn(device, true)).body.deviceKey.handOver).toBeDefined()
+    expect((await signIn(device, true)).body.deviceKey?.handOver).toBeDefined()
   })
 
   it('gives nothing when it is off', async () => {
@@ -143,7 +153,7 @@ describe('the locked copy', () => {
   it('keeps the first copy for a passkey; a second cannot replace it', async () => {
     const { device, pubkey } = await register('ada@example.test')
     const { body, cookie } = await signIn(device, true)
-    const credential = body.deviceKey.credential
+    const credential = body.deviceKey?.credential
     await post('/me/locked-key', { credential, copy: copyFor(pubkey) }, cookie)
     const second = await post(
       '/me/locked-key',
@@ -151,7 +161,7 @@ describe('the locked copy', () => {
       cookie,
     )
     expect(await second.json()).toMatchObject({ outcome: 'kept' })
-    expect((await signIn(device, true)).body.deviceKey.locked.ciphertext).toBe('B'.repeat(64))
+    expect((await signIn(device, true)).body.deviceKey?.locked?.ciphertext).toBe('B'.repeat(64))
   })
 
   it('refuses a copy of a key that is not the person’s', async () => {
@@ -160,7 +170,7 @@ describe('the locked copy', () => {
     const other = 'f'.repeat(64)
     const response = await post(
       '/me/locked-key',
-      { credential: body.deviceKey.credential, copy: copyFor(other) },
+      { credential: body.deviceKey?.credential, copy: copyFor(other) },
       cookie,
     )
     expect(response.status).toBe(403)
@@ -173,10 +183,63 @@ describe('the locked copy', () => {
     const bobTap = await signIn(bob.device, true)
     const response = await post(
       '/me/locked-key',
-      { credential: adaTap.body.deviceKey.credential, copy: copyFor(bob.pubkey) },
+      { credential: adaTap.body.deviceKey?.credential, copy: copyFor(bob.pubkey) },
       bobTap.cookie,
     )
     expect(response.status).toBe(403)
+  })
+
+  it('refuses a copy from a sign-in that was not handed the key', async () => {
+    const { device, pubkey, userId } = await register('ada@example.test')
+    const { cookie } = await signIn(device, false)
+    const credential = await queryOne<{ id: string }>(
+      'select id from webauthn_credentials where user_id = $1',
+      [userId],
+    )
+    const response = await post(
+      '/me/locked-key',
+      { credential: credential?.id, copy: copyFor(pubkey) },
+      cookie,
+    )
+    expect(response.status).toBe(403)
+    expect((await signIn(device, true)).body.deviceKey?.handOver).toBeDefined()
+  })
+
+  it('replaces a copy of a key the person no longer holds', async () => {
+    const { device, pubkey, userId } = await register('ada@example.test')
+    const credential = await queryOne<{ id: string }>(
+      'select id from webauthn_credentials where user_id = $1',
+      [userId],
+    )
+    await query(
+      `insert into locked_keys (credential_row_id, user_id, pubkey, version, iv, ciphertext)
+       values ($1, $2, $3, 1, '\\x00', '\\x00')`,
+      [credential?.id, userId, 'e'.repeat(64)],
+    )
+    const { body, cookie } = await signIn(device, true)
+    expect(body.deviceKey?.handOver?.pubkey).toBe(pubkey)
+    const saved = await post(
+      '/me/locked-key',
+      { credential: body.deviceKey?.credential, copy: copyFor(pubkey) },
+      cookie,
+    )
+    expect(saved.status).toBe(200)
+    expect((await signIn(device, true)).body.deviceKey?.locked).toEqual(copyFor(pubkey))
+  })
+
+  it('refuses a copy for a passkey removed after its tap', async () => {
+    const { device, pubkey, userId } = await register('ada@example.test')
+    const { body, cookie } = await signIn(device, true)
+    expect(body.deviceKey?.handOver).toBeDefined()
+    await query('update webauthn_credentials set revoked_at = now() where user_id = $1', [userId])
+    const response = await post(
+      '/me/locked-key',
+      { credential: body.deviceKey?.credential, copy: copyFor(pubkey) },
+      cookie,
+    )
+    expect(response.status).toBe(403)
+    const kept = await queryOne<{ n: number }>('select count(*)::int as n from locked_keys')
+    expect(kept?.n).toBe(0)
   })
 
   it('is deleted when its passkey is revoked', async () => {
@@ -184,9 +247,10 @@ describe('the locked copy', () => {
     const { body, cookie } = await signIn(device, true)
     await post(
       '/me/locked-key',
-      { credential: body.deviceKey.credential, copy: copyFor(pubkey) },
+      { credential: body.deviceKey?.credential, copy: copyFor(pubkey) },
       cookie,
     )
+    expect((await signIn(device, true)).body.deviceKey?.locked).toBeDefined()
     await query('update webauthn_credentials set revoked_at = now() where user_id = $1', [userId])
     const left = await queryOne<{ n: number }>('select count(*)::int as n from locked_keys')
     expect(left?.n).toBe(0)
@@ -224,6 +288,62 @@ describe('an admin’s recovery link restores the sign-in, never the key', () =>
     expect((await signIn(added, true)).body.deviceKey).toBeUndefined()
   })
 
+  it('nor does one added after every passkey of the recovered sign-in is gone', async () => {
+    const { userId } = await register('ada@example.test')
+    const { cookie } = await recover(userId)
+    await query('update webauthn_credentials set revoked_at = now() where user_id = $1', [userId])
+    const added = authenticator()
+    const options = await (await post('/auth/credentials/options', {}, cookie)).json()
+    expect(
+      (await post('/auth/register/verify', added.register(options.challenge), cookie)).status,
+    ).toBe(200)
+    expect((await signIn(added, true)).body.deviceKey).toBeUndefined()
+  })
+
+  it('nor does a new invite to an account whose passkeys are all gone', async () => {
+    const { userId } = await register('ada@example.test')
+    await query('update webauthn_credentials set revoked_at = now() where user_id = $1', [userId])
+    const device = authenticator()
+    const invite = await createInvite({
+      email: 'ada@example.test',
+      displayName: 'Test',
+      role: 'member',
+      createdBy: null,
+    })
+    const options = await (
+      await post('/auth/register/options', { inviteToken: invite.token })
+    ).json()
+    expect((await post('/auth/register/verify', device.register(options.challenge))).status).toBe(
+      200,
+    )
+    expect((await signIn(device, true)).body.deviceKey).toBeUndefined()
+  })
+
+  it('two removals sent at once leave the person one passkey', async () => {
+    const { userId } = await register('ada@example.test')
+    const { cookie } = await recover(userId)
+    const added = authenticator()
+    const options = await (await post('/auth/credentials/options', {}, cookie)).json()
+    await post('/auth/register/verify', added.register(options.challenge), cookie)
+    const active = await query<{ id: string }>(
+      'select id from webauthn_credentials where user_id = $1 and revoked_at is null',
+      [userId],
+    )
+    expect(active.rows).toHaveLength(2)
+
+    const answers = await Promise.all(
+      active.rows.map((row) =>
+        app.request(`/me/credentials/${row.id}`, { method: 'DELETE', headers: { cookie } }),
+      ),
+    )
+    expect(answers.map((answer) => answer.status).sort()).toEqual([200, 409])
+    const left = await queryOne<{ n: number }>(
+      'select count(*)::int as n from webauthn_credentials where user_id = $1 and revoked_at is null',
+      [userId],
+    )
+    expect(left?.n).toBe(1)
+  })
+
   it('while a passkey the person adds themselves does', async () => {
     const { device } = await register('ada@example.test')
     const { cookie } = await signIn(device, false)
@@ -232,7 +352,7 @@ describe('an admin’s recovery link restores the sign-in, never the key', () =>
     expect(
       (await post('/auth/register/verify', added.register(options.challenge), cookie)).status,
     ).toBe(200)
-    expect((await signIn(added, true)).body.deviceKey.handOver).toBeDefined()
+    expect((await signIn(added, true)).body.deviceKey?.handOver).toBeDefined()
   })
 })
 
@@ -242,5 +362,14 @@ describe('sign-out wipes the key on the browser', () => {
     const { cookie } = await signIn(device, true)
     const response = await post('/auth/logout', {}, cookie)
     expect(response.headers.get('clear-site-data')).toBe('"storage"')
+  })
+
+  it('leaves the storage alone for a person whose key does not open on devices yet', async () => {
+    useDeviceKeys('test')
+    const { device } = await register('ada@example.test')
+    const { cookie } = await signIn(device, true)
+    const response = await post('/auth/logout', {}, cookie)
+    expect(response.status).toBe(200)
+    expect(response.headers.get('clear-site-data')).toBeNull()
   })
 })

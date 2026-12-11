@@ -11,7 +11,7 @@
  * without forcing client-side signing.
  */
 import { isoBase64URL } from '@simplewebauthn/server/helpers'
-import { query, queryOne } from '../db/pool.js'
+import { query, queryOne, withTransaction } from '../db/pool.js'
 
 export interface StoredCredential {
   id: string
@@ -176,13 +176,28 @@ export async function ownsActiveCredential(
  * Scoped by `user_id` in the WHERE clause, so a caller cannot revoke someone
  * else's passkey by guessing an id.
  */
-export async function revokeCredential(userId: string, credentialRowId: string): Promise<boolean> {
-  const result = await query(
-    `update webauthn_credentials set revoked_at = now()
-      where id = $1 and user_id = $2 and revoked_at is null`,
-    [credentialRowId, userId],
-  )
-  return (result.rowCount ?? 0) > 0
+export async function revokeCredential(
+  userId: string,
+  credentialRowId: string,
+): Promise<'revoked' | 'last' | 'gone'> {
+  // One transaction holding the person's active passkeys: two removals sent
+  // at once cannot each see the other's passkey still there and leave none.
+  return withTransaction(async (client) => {
+    const active = await client.query<{ id: string }>(
+      `select id from webauthn_credentials
+        where user_id = $1 and revoked_at is null
+        for update`,
+      [userId],
+    )
+    if (!active.rows.some((row) => row.id === credentialRowId)) return 'gone'
+    if (active.rows.length <= 1) return 'last'
+    await client.query(
+      `update webauthn_credentials set revoked_at = now()
+        where id = $1 and user_id = $2 and revoked_at is null`,
+      [credentialRowId, userId],
+    )
+    return 'revoked'
+  })
 }
 
 /**
