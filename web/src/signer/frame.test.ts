@@ -170,6 +170,17 @@ describe('a request held while the key is locked', () => {
     await t.frame.check()
     expect(t.posts[1]).toEqual({ reply: { id: 'held', error: 'not_signed_in' }, origin: PEEK })
   })
+
+  it('is never signed as another person who signed in and opened their key while it waited', async () => {
+    const t = setup(signIn, undefined)
+    await t.frame.handle(signRequest('held'), PEEK)
+    const other = schnorr.utils.randomPrivateKey()
+    const otherPubkey = bytesToHex(schnorr.getPublicKey(other))
+    t.next({ kind: 'signed-in', limits: { ...limits, pubkey: otherPubkey } })
+    t.open({ pubkey: otherPubkey, secretKey: other })
+    await t.frame.check()
+    expect(t.posts[1]).toEqual({ reply: { id: 'held', error: 'not_signed_in' }, origin: PEEK })
+  })
 })
 
 describe('who gets an answer', () => {

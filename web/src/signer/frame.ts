@@ -44,6 +44,8 @@ export interface FrameDeps {
 interface Held {
   request: Request
   origin: string
+  /** Who was signed in when it was held: it is never answered as anyone else. */
+  pubkey: string
 }
 
 export class SignerFrame {
@@ -112,15 +114,16 @@ export class SignerFrame {
   async retryHeld(): Promise<void> {
     const held = this.held
     this.held = []
-    for (const { request, origin } of held) await this.handle(request, origin, true)
+    for (const { request, origin, pubkey } of held) await this.handle(request, origin, pubkey)
   }
 
   /**
-   * One request from the page that framed this one. `again` is a held request
-   * being retried: it is answered only once the key opens, never challenged twice.
+   * One request from the page that framed this one. `heldFor` marks a held
+   * request being retried, with who it was held for: it is answered only once
+   * the key opens, never challenged twice, and never as another person.
    */
-  async handle(request: Request, origin: string, again = false): Promise<void> {
-    if (!again && this.stale()) await this.check()
+  async handle(request: Request, origin: string, heldFor?: string): Promise<void> {
+    if (heldFor === undefined && this.stale()) await this.check()
     if (this.signIn.state === 'unknown') {
       // Never known who is signed in (offline from the start): no answer, and
       // the app keeps asking Estiva ID.
@@ -133,13 +136,18 @@ export class SignerFrame {
     const { limits } = this.signIn
     const app = appAt(this.signIn, origin)
     if (!app) return // not a registered app: no answer at all
+    if (heldFor !== undefined && heldFor !== limits.pubkey) {
+      // Another person signed in while it waited: the app asked for someone else.
+      this.deps.post({ id: request.id, error: 'not_signed_in' }, origin)
+      return
+    }
     const { reply, waiting } = await answer(request, app, limits, {
       openKey: this.deps.openKey,
       unlockUrl: (a) => this.deps.unlockUrl(a.name.replace(/^Estiva /, '')),
     })
     if (waiting) {
-      this.held.push({ request, origin })
-      if (again) return
+      this.held.push({ request, origin, pubkey: limits.pubkey })
+      if (heldFor !== undefined) return
     }
     this.deps.post(reply, origin)
   }
