@@ -1,0 +1,22 @@
+/**
+ * Where the Continue card sends the person once the key is open (PEEKS-6): the
+ * app's own page, named by the app in `?return=`. Only an https address on our
+ * own domain counts, so the card cannot be used to send anyone elsewhere; any
+ * other value (or none) leaves the card's old way out.
+ */
+export function returnTo(search: string, hostname: string): string | undefined {
+  const asked = new URLSearchParams(search).get('return')
+  if (!asked) return undefined
+  // id.estiva.app -> estiva.app: the apps are its siblings.
+  const domain = hostname.split('.').slice(1).join('.')
+  if (!domain.includes('.')) return undefined
+  try {
+    const url = new URL(asked)
+    const ours = url.hostname.endsWith(`.${domain}`)
+    return url.protocol === 'https:' && ours && !url.username && !url.password
+      ? url.href
+      : undefined
+  } catch {
+    return undefined
+  }
+}

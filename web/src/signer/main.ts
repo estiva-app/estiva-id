@@ -17,7 +17,16 @@ async function fetchLimits(): Promise<LimitsAnswer> {
   return { kind: 'signed-in', limits: (await response.json()) as Limits }
 }
 
-if (window.parent !== window) {
+/** Safari keeps each app's frame storage apart: the app shows this page with a button, and the tap runs here (tap.ts). */
+const tapFrame = window.parent !== window && new URLSearchParams(location.search).get('tap') === '1'
+
+if (tapFrame) {
+  void import('./tap')
+    .then(({ mountTap }) => mountTap(document.body))
+    .catch(() => {
+      document.body.textContent = 'Couldn’t load. Reload the page.'
+    })
+} else if (window.parent !== window) {
   const signer = new SignerFrame({
     fetchLimits,
     openKey: openSecret,
