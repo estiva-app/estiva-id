@@ -3,9 +3,10 @@
  * that is checked, and the requests held while the key is locked.
  *
  * The sign-in is checked when the page loads, when the app's tab comes back
- * into view, and every few minutes while it is in view (Miky, 11 Dec 2026:
+ * into view, every few minutes whether the tab is in view or not, and before
+ * answering a request when the last check is that old (Miky, 11 Dec 2026:
  * after "Sign out other devices" the other device stops signing within
- * minutes once online). The key is wiped only on a definite answer: signed out
+ * minutes once online, an open tab in the background included). The key is wiped only on a definite answer: signed out
  * (401), or another person signed in. A network error, a server error or an
  * offline open keeps the key and the last known sign-in.
  */
@@ -19,8 +20,11 @@ import {
   appAt,
 } from './signer'
 
-/** How often the sign-in is checked while an app's tab is in view. */
+/** How often the sign-in is checked, and how old a check may be when a request is answered. */
 export const CHECK_EVERY_MS = 3 * 60_000
+
+/** A "signed out" this old is checked again before it refuses a request: the person may have signed back in. */
+export const RECHECK_SIGNED_OUT_MS = 10_000
 
 export type LimitsAnswer =
   | { kind: 'signed-in'; limits: Limits }
@@ -34,6 +38,7 @@ export interface FrameDeps {
   unlockUrl: (appName: string) => string
   /** Send a reply to the app at `origin`. */
   post: (reply: Reply, origin: string) => void
+  now?: () => number
 }
 
 interface Held {
@@ -45,8 +50,21 @@ export class SignerFrame {
   private signIn: SignIn = { state: 'unknown' }
   private checking: Promise<void> | undefined
   private held: Held[] = []
+  private checkedAt = Number.NEGATIVE_INFINITY
 
   constructor(private readonly deps: FrameDeps) {}
+
+  private now(): number {
+    return (this.deps.now ?? Date.now)()
+  }
+
+  /** Whether the last check is too old to answer a request on. */
+  private stale(): boolean {
+    const age = this.now() - this.checkedAt
+    if (this.signIn.state === 'unknown') return true
+    if (this.signIn.state === 'signed-out') return age >= RECHECK_SIGNED_OUT_MS
+    return age >= CHECK_EVERY_MS
+  }
 
   /** Who the signer believes is signed in, for tests and the probe. */
   get state(): SignIn['state'] {
@@ -68,6 +86,7 @@ export class SignerFrame {
     } catch {
       found = { kind: 'unknown' }
     }
+    this.checkedAt = this.now()
     if (found.kind === 'unknown') {
       // Keep what we knew: an offline open must not cost a passkey tap.
       if (this.signIn.state === 'unknown') return
@@ -101,7 +120,7 @@ export class SignerFrame {
    * being retried: it is answered only once the key opens, never challenged twice.
    */
   async handle(request: Request, origin: string, again = false): Promise<void> {
-    if (this.signIn.state === 'unknown') await this.check()
+    if (!again && this.stale()) await this.check()
     if (this.signIn.state === 'unknown') {
       // Never known who is signed in (offline from the start): no answer, and
       // the app keeps asking Estiva ID.

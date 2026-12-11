@@ -8,7 +8,13 @@ import { schnorr } from '@noble/curves/secp256k1'
 import { bytesToHex } from '@noble/hashes/utils'
 import { describe, expect, it, vi } from 'vitest'
 import type { SignerApp } from '../../../src/domain/signer-apps'
-import { type FrameDeps, type LimitsAnswer, SignerFrame } from './frame'
+import {
+  CHECK_EVERY_MS,
+  type FrameDeps,
+  type LimitsAnswer,
+  RECHECK_SIGNED_OUT_MS,
+  SignerFrame,
+} from './frame'
 import type { Limits, OpenKey, Reply } from './signer'
 
 const secretKey = schnorr.utils.randomPrivateKey()
@@ -34,6 +40,7 @@ const limits: Limits = {
 function setup(first: LimitsAnswer, open: OpenKey | undefined) {
   let answerNext = first
   let key = open
+  let clock = 1_000_000
   const posts: { reply: Reply; origin: string }[] = []
   const wipe = vi.fn(async () => {
     key = undefined
@@ -44,6 +51,7 @@ function setup(first: LimitsAnswer, open: OpenKey | undefined) {
     wipe,
     unlockUrl: (app) => `https://id.estiva.app/unlock?app=${app}`,
     post: (reply, origin) => posts.push({ reply, origin }),
+    now: () => clock,
   }
   return {
     frame: new SignerFrame(deps),
@@ -54,6 +62,9 @@ function setup(first: LimitsAnswer, open: OpenKey | undefined) {
     },
     open: (k: OpenKey | undefined) => {
       key = k
+    },
+    advance: (ms: number) => {
+      clock += ms
     },
   }
 }
@@ -100,6 +111,36 @@ describe('checking the sign-in', () => {
     expect(t.posts.map((p) => p.reply)).toEqual([
       expect.objectContaining({ id: 'before', result: expect.any(String) }),
       { id: 'after', error: 'not_signed_in' },
+    ])
+  })
+
+  it('checks again before signing for a background tab whose last check is minutes old', async () => {
+    const t = setup(signIn, { pubkey, secretKey })
+    await t.frame.handle(signRequest('before'), PEEK)
+    t.next({ kind: 'signed-out' }) // "Sign out other devices", elsewhere
+    t.advance(CHECK_EVERY_MS - 1)
+    await t.frame.handle(signRequest('still fresh'), PEEK)
+    t.advance(1)
+    await t.frame.handle(signRequest('stale'), PEEK)
+    expect(t.posts.map((p) => p.reply)).toEqual([
+      expect.objectContaining({ id: 'before', result: expect.any(String) }),
+      expect.objectContaining({ id: 'still fresh', result: expect.any(String) }),
+      { id: 'stale', error: 'not_signed_in' },
+    ])
+    expect(t.wipe).toHaveBeenCalled()
+  })
+
+  it('signs again once the person has signed back in, after a short wait', async () => {
+    const t = setup({ kind: 'signed-out' }, undefined)
+    await t.frame.check()
+    t.next(signIn)
+    t.open({ pubkey, secretKey })
+    await t.frame.handle(signRequest('at once'), PEEK)
+    t.advance(RECHECK_SIGNED_OUT_MS)
+    await t.frame.handle(signRequest('later'), PEEK)
+    expect(t.posts.map((p) => p.reply)).toEqual([
+      { id: 'at once', error: 'not_signed_in' },
+      expect.objectContaining({ id: 'later', result: expect.any(String) }),
     ])
   })
 })

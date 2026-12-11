@@ -41,9 +41,8 @@ if (window.parent !== window) {
     if (document.visibilityState === 'visible') void signer.check()
   })
   window.addEventListener('online', () => void signer.check())
-  setInterval(() => {
-    if (document.visibilityState === 'visible') void signer.check()
-  }, CHECK_EVERY_MS)
+  // A tab left in the background too: browsers slow its timers, never stop them.
+  setInterval(() => void signer.check(), CHECK_EVERY_MS)
 
   void signer.check()
 }
