@@ -92,7 +92,9 @@ export function createApp(): Hono<AppEnv> {
     // carry it too; X-Frame-Options for browsers that ignore frame-ancestors.
     // The exceptions are the signer page (deabcb2d) and the key test's signer
     // frame (PEEKS-1), which the registered apps on this domain show inside
-    // theirs; neither draws anything a click could be tricked into.
+    // theirs. The signer page draws one button in Safari (`?tap=1`, PEEKS-6):
+    // a click on it asks the person's own passkey, so only the registered apps
+    // may frame it.
     const ancestors = c.var.frameAncestors as string[] | undefined
     if (ancestors) {
       c.res.headers.set(
