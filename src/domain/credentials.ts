@@ -11,7 +11,7 @@
  * without forcing client-side signing.
  */
 import { isoBase64URL } from '@simplewebauthn/server/helpers'
-import { query, queryOne } from '../db/pool.js'
+import { query, queryOne, withTransaction } from '../db/pool.js'
 
 export interface StoredCredential {
   id: string
@@ -56,12 +56,14 @@ export async function insertCredential(input: {
   backedUp: boolean
   deviceType?: string | undefined
   nickname?: string | undefined
+  /** False for a passkey that may never open the person's key (recovery; 7c249c6b). */
+  opensKey?: boolean
 }): Promise<string> {
   const row = await queryOne<{ id: string }>(
     `insert into webauthn_credentials
        (user_id, credential_id, public_key, sign_count, transports, aaguid,
-        backed_up, device_type, nickname)
-     values ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+        backed_up, device_type, nickname, opens_key)
+     values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
      returning id`,
     [
       input.userId,
@@ -73,6 +75,7 @@ export async function insertCredential(input: {
       input.backedUp,
       input.deviceType ?? null,
       input.nickname ?? null,
+      input.opensKey ?? true,
     ],
   )
   if (!row) throw new Error('credential insert returned no row')
@@ -173,13 +176,28 @@ export async function ownsActiveCredential(
  * Scoped by `user_id` in the WHERE clause, so a caller cannot revoke someone
  * else's passkey by guessing an id.
  */
-export async function revokeCredential(userId: string, credentialRowId: string): Promise<boolean> {
-  const result = await query(
-    `update webauthn_credentials set revoked_at = now()
-      where id = $1 and user_id = $2 and revoked_at is null`,
-    [credentialRowId, userId],
-  )
-  return (result.rowCount ?? 0) > 0
+export async function revokeCredential(
+  userId: string,
+  credentialRowId: string,
+): Promise<'revoked' | 'last' | 'gone'> {
+  // One transaction holding the person's active passkeys: two removals sent
+  // at once cannot each see the other's passkey still there and leave none.
+  return withTransaction(async (client) => {
+    const active = await client.query<{ id: string }>(
+      `select id from webauthn_credentials
+        where user_id = $1 and revoked_at is null
+        for update`,
+      [userId],
+    )
+    if (!active.rows.some((row) => row.id === credentialRowId)) return 'gone'
+    if (active.rows.length <= 1) return 'last'
+    await client.query(
+      `update webauthn_credentials set revoked_at = now()
+        where id = $1 and user_id = $2 and revoked_at is null`,
+      [credentialRowId, userId],
+    )
+    return 'revoked'
+  })
 }
 
 /**

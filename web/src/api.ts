@@ -10,6 +10,18 @@ import {
   type PublicKeyCredentialRequestOptionsJSON,
   startAuthentication,
 } from '@simplewebauthn/browser'
+import {
+  type DeviceKeyAnswer,
+  type LockedCopy,
+  prfRequest,
+  prfSecret,
+  receive as receiveKey,
+  withoutLock,
+} from './deviceKey'
+import { reportError } from './errorReports'
+
+/** A key that would not open is reported, never shown: the sign-in worked. */
+const reportKeyFailure = (error: unknown) => reportError(error, 'error')
 
 export type ErrorCode =
   | 'bad_request'
@@ -538,11 +550,66 @@ export const uploadAvatar = (file: Blob) =>
 
 // --- Getting in ---------------------------------------------------------------
 
-export const loginOptions = () =>
-  request<PublicKeyCredentialRequestOptionsJSON>('/auth/login/options', { method: 'POST' })
+/** `deviceKeys`: whose key opens on the device yet (7c249c6b). */
+type TapOptions = PublicKeyCredentialRequestOptionsJSON & { deviceKeys?: string }
+
+export const loginOptions = () => request<TapOptions>('/auth/login/options', { method: 'POST' })
 
 export const loginVerify = (assertion: unknown) =>
-  request<{ verified: boolean; pubkey: string }>('/auth/login/verify', {
+  request<{ verified: boolean; pubkey: string; deviceKey?: DeviceKeyAnswer }>(
+    '/auth/login/verify',
+    {
+      method: 'POST',
+      body: JSON.stringify(assertion),
+    },
+  )
+
+export const saveLockedCopy = (credential: string, copy: LockedCopy) =>
+  request<{ ok: true }>('/me/locked-key', {
+    method: 'POST',
+    body: JSON.stringify({ credential, copy }),
+  })
+
+/**
+ * One passkey tap that also opens the key on this browser (7c249c6b): asks the
+ * passkey for its lock when `withLock`, sends the server the tap without the
+ * lock, and opens or locks the key with what it answers. A key that fails to
+ * open never fails the tap: the person is signed in either way, and the signer
+ * sends them to the Continue card when an app needs the key.
+ */
+export async function tapAndOpenKey<R extends { deviceKey?: DeviceKeyAnswer }>(
+  options: TapOptions,
+  withLock: boolean,
+  verify: (body: unknown) => Promise<R>,
+  signedIn: (result: R) => string | Promise<string>,
+): Promise<{ result: R; opened: boolean }> {
+  const { deviceKeys: _mode, ...optionsJSON } = options
+  const assertion = await startAuthentication({
+    optionsJSON: withLock
+      ? ({
+          ...optionsJSON,
+          extensions: { ...optionsJSON.extensions, ...prfRequest() },
+        } as unknown as PublicKeyCredentialRequestOptionsJSON)
+      : optionsJSON,
+  })
+  const secret = withLock ? prfSecret(assertion.clientExtensionResults) : undefined
+  const result = await verify({ ...withoutLock(assertion), canLock: secret !== undefined })
+  if (!secret || !result.deviceKey) return { result, opened: false }
+  try {
+    await receiveKey(result.deviceKey, secret, await signedIn(result), saveLockedCopy)
+    return { result, opened: true }
+  } catch (error) {
+    reportKeyFailure(error)
+    return { result, opened: false }
+  } finally {
+    secret.fill(0)
+  }
+}
+
+export const reauthOptions = () => request<TapOptions>('/auth/reauth/options', { method: 'POST' })
+
+export const reauthVerify = (assertion: unknown) =>
+  request<{ verified: boolean; deviceKey?: DeviceKeyAnswer }>('/auth/reauth/verify', {
     method: 'POST',
     body: JSON.stringify(assertion),
   })

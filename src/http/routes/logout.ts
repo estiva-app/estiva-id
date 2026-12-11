@@ -45,6 +45,7 @@ import { z } from 'zod'
 import { findAppPolicy } from '../../domain/apps.js'
 import { recordAudit } from '../../domain/audit.js'
 import { isRegisteredRedirectUri } from '../../domain/authorization.js'
+import { deviceKeysFor } from '../../domain/locked-keys.js'
 import { SESSION_COOKIE, resolveSession, revokeSession } from '../../domain/sessions.js'
 import { badRequest } from '../../errors.js'
 import type { AppEnv } from '../app.js'
@@ -100,6 +101,13 @@ export function logoutRoutes(): Hono<AppEnv> {
 
     if (token) await revokeSession(token)
     deleteCookie(c, SESSION_COOKIE, { path: '/' })
+    // Sign-out wipes the key opened on this browser (7c249c6b). The apps reach
+    // this only by a top-level navigation, which runs no page of ours, so the
+    // browser is told to clear Estiva ID's storage on the way through. Only for
+    // a person whose key opens on their device, so nobody else's is touched.
+    if (session && !session.delegate && (await deviceKeysFor(session.userId))) {
+      c.header('Clear-Site-Data', '"storage"')
+    }
 
     if (session) {
       await recordAudit({

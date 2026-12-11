@@ -37,11 +37,13 @@ export async function storeChallenge(input: {
   challenge: string
   ceremony: Ceremony
   userId?: string | undefined
+  /** For a registration: whether the passkey it makes may open the key. */
+  opensKey?: boolean | undefined
 }): Promise<void> {
   await query(
-    `insert into webauthn_challenges (challenge, ceremony, user_id, expires_at)
-     values ($1, $2, $3, now() + make_interval(secs => $4))`,
-    [input.challenge, input.ceremony, input.userId ?? null, TTL_SECONDS],
+    `insert into webauthn_challenges (challenge, ceremony, user_id, expires_at, opens_key)
+     values ($1, $2, $3, now() + make_interval(secs => $4), $5)`,
+    [input.challenge, input.ceremony, input.userId ?? null, TTL_SECONDS, input.opensKey ?? false],
   )
 }
 
@@ -52,18 +54,18 @@ export async function storeChallenge(input: {
 export async function consumeChallenge(
   challenge: string,
   ceremony: Ceremony,
-): Promise<{ userId: string | null } | undefined> {
-  const row = await queryOne<{ user_id: string | null }>(
+): Promise<{ userId: string | null; opensKey: boolean } | undefined> {
+  const row = await queryOne<{ user_id: string | null; opens_key: boolean }>(
     `update webauthn_challenges
         set consumed_at = now()
       where challenge = $1
         and ceremony = $2
         and consumed_at is null
         and expires_at > now()
-      returning user_id`,
+      returning user_id, opens_key`,
     [challenge, ceremony],
   )
-  return row ? { userId: row.user_id } : undefined
+  return row ? { userId: row.user_id, opensKey: row.opens_key } : undefined
 }
 
 /** Housekeeping. Expired rows are worthless once consumed or timed out. */

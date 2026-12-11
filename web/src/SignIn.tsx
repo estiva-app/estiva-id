@@ -18,7 +18,7 @@
  * It comes from the invite and is shown, not edited. A link that let you choose
  * your own address would be transferable to anyone who found it.
  */
-import { startAuthentication, startRegistration } from '@simplewebauthn/browser'
+import { startRegistration } from '@simplewebauthn/browser'
 import { useEffect, useState } from 'react'
 import {
   ApiError,
@@ -31,8 +31,10 @@ import {
   recoverOptions,
   recoverVerify,
   registerOptions,
+  tapAndOpenKey,
   verifyCredential,
 } from './api'
+import { asksForLock } from './deviceKey'
 import { ErrorNotice } from './errorReports'
 
 interface Props {
@@ -139,9 +141,14 @@ export function SignIn({ onSignedIn }: Props) {
     setBusy('sign-in')
     setError(null)
     try {
+      // The same tap opens the person's key on this browser (7c249c6b).
       const options = await loginOptions()
-      const assertion = await startAuthentication({ optionsJSON: options })
-      await loginVerify(assertion)
+      await tapAndOpenKey(
+        options,
+        asksForLock(options.deviceKeys),
+        loginVerify,
+        (result) => result.pubkey,
+      )
       onSignedIn()
     } catch (caught) {
       if (!cancelled(caught)) {
