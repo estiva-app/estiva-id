@@ -34,7 +34,11 @@ const MARK = 'kept'
 export type KeyTrouble = 'unreadable' | 'undecryptable' | 'gone-mark-kept'
 let reportTrouble: (what: KeyTrouble) => void = () => {}
 
-/** Where the signer page sends {@link KeyTrouble}: its error reports. */
+/**
+ * Who hears of {@link KeyTrouble}: the signer page, which tells the app on the
+ * Continue card's address. It reports nothing to Estiva ID itself
+ * (a-persons-key-lives-only-on-their-devices…: "the signer reports nothing back").
+ */
 export function onKeyTrouble(report: (what: KeyTrouble) => void): void {
   reportTrouble = report
 }
@@ -172,10 +176,11 @@ export async function keep(secretKey: Uint8Array): Promise<string> {
   const iv = crypto.getRandomValues(new Uint8Array(12))
   const sealed = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, seal, buf(secretKey))
   const pubkey = pubkeyOf(secretKey)
-  await run('readwrite', (store) => store.put({ pubkey, seal, iv, sealed } satisfies Entry, ENTRY))
-  await run('readwrite', (store) => store.put({ pubkey, at: Date.now() }, MARK)).catch(
-    () => undefined,
-  )
+  // The key and its note together: a signer reading meanwhile sees both or neither.
+  await writeTogether((store) => {
+    store.put({ pubkey, seal, iv, sealed } satisfies Entry, ENTRY)
+    store.put({ pubkey, at: Date.now() }, MARK)
+  })
   announce()
   return pubkey
 }
@@ -185,21 +190,20 @@ export async function keep(secretKey: Uint8Array): Promise<string> {
  * one place on this origin that signs with it. Undefined when none is open.
  */
 export async function openSecret(): Promise<{ pubkey: string; secretKey: Uint8Array } | undefined> {
-  let entry: Entry | undefined
-  try {
-    entry = await run<Entry | undefined>('readonly', (store) => store.get(ENTRY))
-  } catch {
+  const found = await readKeyAndMark()
+  if (!found) return undefined
+  if (found.unreadable) {
     // There, but the browser cannot give it back (its sealing key did not
-    // survive): useless from now on, so forgotten, and the next tap keeps a new one.
+    // survive). Left alone: the next tap's keep() writes over it.
     reportTrouble('unreadable')
-    await forget()
     return undefined
   }
+  const { entry } = found
   if (!entry) {
-    const mark = await run<unknown>('readonly', (store) => store.get(MARK)).catch(() => undefined)
-    if (mark) {
+    if (found.mark) {
       reportTrouble('gone-mark-kept')
-      await forget()
+      // Said once: the note goes, so the next read finds nothing to say.
+      await run('readwrite', (store) => store.delete(MARK)).catch(() => undefined)
     }
     return undefined
   }
@@ -210,18 +214,78 @@ export async function openSecret(): Promise<{ pubkey: string; secretKey: Uint8Ar
     return { pubkey: entry.pubkey, secretKey }
   } catch {
     reportTrouble('undecryptable')
-    await forget()
     return undefined
   }
 }
 
-/** Delete the key and its note, whatever state they are in. */
+/**
+ * The key and its note, read in one transaction so another tab's keep() is
+ * seen whole or not at all. `undefined` when there is no store to read.
+ */
+async function readKeyAndMark(): Promise<
+  { entry?: Entry; mark?: unknown; unreadable?: boolean } | undefined
+> {
+  let conn: IDBDatabase
+  try {
+    conn = await db()
+  } catch {
+    return undefined
+  }
+  try {
+    return await new Promise((resolve) => {
+      const out: { entry?: Entry; mark?: unknown; unreadable?: boolean } = {}
+      const tx = conn.transaction(STORE, 'readonly')
+      const store = tx.objectStore(STORE)
+      const entry = store.get(ENTRY)
+      entry.onsuccess = () => {
+        out.entry = entry.result as Entry | undefined
+      }
+      entry.onerror = (event) => {
+        // A value the browser cannot rebuild fails this request alone.
+        event.preventDefault()
+        out.unreadable = true
+      }
+      const mark = store.get(MARK)
+      mark.onsuccess = () => {
+        out.mark = mark.result
+      }
+      mark.onerror = (event) => event.preventDefault()
+      tx.oncomplete = () => resolve(out)
+      tx.onerror = () => resolve(out)
+      tx.onabort = () => resolve(out)
+    })
+  } catch {
+    return { unreadable: true }
+  } finally {
+    conn.close()
+  }
+}
+
+/** Delete the key and its note together, whatever state they are in. */
 async function forget(): Promise<void> {
   try {
-    await run('readwrite', (store) => store.delete(ENTRY))
-    await run('readwrite', (store) => store.delete(MARK))
+    await writeTogether((store) => {
+      store.delete(ENTRY)
+      store.delete(MARK)
+    })
   } catch {
     // No store means nothing to forget.
+  }
+}
+
+/** Several writes in one transaction: all of them land, or none. */
+async function writeTogether(ops: (store: IDBObjectStore) => void): Promise<void> {
+  const conn = await db()
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const tx = conn.transaction(STORE, 'readwrite')
+      ops(tx.objectStore(STORE))
+      tx.oncomplete = () => resolve()
+      tx.onerror = () => reject(tx.error)
+      tx.onabort = () => reject(tx.error)
+    })
+  } finally {
+    conn.close()
   }
 }
 

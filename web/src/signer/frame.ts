@@ -105,7 +105,7 @@ export class SignerFrame {
       return
     }
     this.signIn = { state: 'signed-in', limits: found.limits }
-    const key = await this.deps.openKey().catch(() => undefined)
+    const key = await this.deps.openKey()
     if (key && key.pubkey !== found.limits.pubkey) await this.deps.wipe()
     await this.retryHeld()
   }
@@ -141,18 +141,10 @@ export class SignerFrame {
       this.deps.post({ id: request.id, error: 'not_signed_in' }, origin)
       return
     }
-    let answered: Awaited<ReturnType<typeof answer>>
-    try {
-      answered = await answer(request, app, limits, {
-        openKey: this.deps.openKey,
-        unlockUrl: (a) => this.deps.unlockUrl(a.name.replace(/^Estiva /, '')),
-      })
-    } catch {
-      // Never silence: an app left without an answer gives up on this signer for the page.
-      this.deps.post({ id: request.id, error: 'internal_error' }, origin)
-      return
-    }
-    const { reply, waiting } = answered
+    const { reply, waiting } = await answer(request, app, limits, {
+      openKey: this.deps.openKey,
+      unlockUrl: (a) => this.deps.unlockUrl(a.name.replace(/^Estiva /, '')),
+    })
     if (waiting) {
       this.held.push({ request, origin, pubkey: limits.pubkey })
       if (heldFor !== undefined) return
