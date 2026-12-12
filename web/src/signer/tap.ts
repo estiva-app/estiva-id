@@ -11,7 +11,7 @@
  * (`frame-ancestors`); it asks for the person's own passkey and opens only
  * their own key.
  */
-import { openPubkey } from '../deviceKey'
+import { announce, openPubkey } from '../deviceKey'
 
 /** The label on Peek's sign-in button today (`CONTINUE_LABEL` in `@estiva-app/identity`). */
 const CONTINUE_LABEL = 'Continue with passkey'
@@ -26,7 +26,12 @@ async function tapAndOpen(): Promise<Outcome> {
     const { getMe, reauthOptions, reauthVerify, tapAndOpenKey } = await import('../api')
     const me = await getMe()
     // Already open for this person (another tab opened it): nothing to ask.
-    if (me.pubkey && (await openPubkey()) === me.pubkey) return 'opened'
+    // The signer in this app's frame may have missed that tab's word (Safari
+    // pauses hidden pages): say it again, so held requests are answered now.
+    if (me.pubkey && (await openPubkey()) === me.pubkey) {
+      announce()
+      return 'opened'
+    }
     const { opened } = await tapAndOpenKey(
       await reauthOptions(),
       true,

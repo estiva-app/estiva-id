@@ -23,6 +23,25 @@ const buf = (bytes: Uint8Array) => new Uint8Array(bytes)
 const DB = 'estiva-device-key'
 const STORE = 'key'
 const ENTRY = 'current'
+/**
+ * A plain note kept beside the sealed key: whose key, and when. A key that is
+ * gone while this note stays was deleted on its own; a key that cannot be read
+ * back is the browser failing to restore its sealing key (PEEKS-6, Safari).
+ */
+const MARK = 'kept'
+
+/** What went wrong with the key kept here, reported once by the page that reads it. */
+export type KeyTrouble = 'unreadable' | 'undecryptable' | 'gone-mark-kept'
+let reportTrouble: (what: KeyTrouble) => void = () => {}
+
+/**
+ * Who hears of {@link KeyTrouble}: the signer page, which tells the app on the
+ * Continue card's address. It reports nothing to Estiva ID itself
+ * (a-persons-key-lives-only-on-their-devices…: "the signer reports nothing back").
+ */
+export function onKeyTrouble(report: (what: KeyTrouble) => void): void {
+  reportTrouble = report
+}
 
 export interface LockedCopy {
   pubkey: string
@@ -157,7 +176,11 @@ export async function keep(secretKey: Uint8Array): Promise<string> {
   const iv = crypto.getRandomValues(new Uint8Array(12))
   const sealed = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, seal, buf(secretKey))
   const pubkey = pubkeyOf(secretKey)
-  await run('readwrite', (store) => store.put({ pubkey, seal, iv, sealed } satisfies Entry, ENTRY))
+  // The key and its note together: a signer reading meanwhile sees both or neither.
+  await writeTogether((store) => {
+    store.put({ pubkey, seal, iv, sealed } satisfies Entry, ENTRY)
+    store.put({ pubkey, at: Date.now() }, MARK)
+  })
   announce()
   return pubkey
 }
@@ -167,17 +190,103 @@ export async function keep(secretKey: Uint8Array): Promise<string> {
  * one place on this origin that signs with it. Undefined when none is open.
  */
 export async function openSecret(): Promise<{ pubkey: string; secretKey: Uint8Array } | undefined> {
-  let entry: Entry | undefined
+  const found = await readKeyAndMark()
+  if (!found) return undefined
+  if (found.unreadable) {
+    // There, but the browser cannot give it back (its sealing key did not
+    // survive). Left alone: the next tap's keep() writes over it.
+    reportTrouble('unreadable')
+    return undefined
+  }
+  const { entry } = found
+  if (!entry) {
+    if (found.mark) {
+      reportTrouble('gone-mark-kept')
+      // Said once: the note goes, so the next read finds nothing to say.
+      await run('readwrite', (store) => store.delete(MARK)).catch(() => undefined)
+    }
+    return undefined
+  }
   try {
-    entry = await run<Entry | undefined>('readonly', (store) => store.get(ENTRY))
+    const secretKey = new Uint8Array(
+      await crypto.subtle.decrypt({ name: 'AES-GCM', iv: buf(entry.iv) }, entry.seal, entry.sealed),
+    )
+    return { pubkey: entry.pubkey, secretKey }
+  } catch {
+    reportTrouble('undecryptable')
+    return undefined
+  }
+}
+
+/**
+ * The key and its note, read in one transaction so another tab's keep() is
+ * seen whole or not at all. `undefined` when there is no store to read.
+ */
+async function readKeyAndMark(): Promise<
+  { entry?: Entry; mark?: unknown; unreadable?: boolean } | undefined
+> {
+  let conn: IDBDatabase
+  try {
+    conn = await db()
   } catch {
     return undefined
   }
-  if (!entry) return undefined
-  const secretKey = new Uint8Array(
-    await crypto.subtle.decrypt({ name: 'AES-GCM', iv: buf(entry.iv) }, entry.seal, entry.sealed),
-  )
-  return { pubkey: entry.pubkey, secretKey }
+  try {
+    return await new Promise((resolve) => {
+      const out: { entry?: Entry; mark?: unknown; unreadable?: boolean } = {}
+      const tx = conn.transaction(STORE, 'readonly')
+      const store = tx.objectStore(STORE)
+      const entry = store.get(ENTRY)
+      entry.onsuccess = () => {
+        out.entry = entry.result as Entry | undefined
+      }
+      entry.onerror = (event) => {
+        // A value the browser cannot rebuild fails this request alone.
+        event.preventDefault()
+        out.unreadable = true
+      }
+      const mark = store.get(MARK)
+      mark.onsuccess = () => {
+        out.mark = mark.result
+      }
+      mark.onerror = (event) => event.preventDefault()
+      tx.oncomplete = () => resolve(out)
+      tx.onerror = () => resolve(out)
+      tx.onabort = () => resolve(out)
+    })
+  } catch {
+    return { unreadable: true }
+  } finally {
+    conn.close()
+  }
+}
+
+/** Delete the key and its note together, whatever state they are in. */
+async function forget(): Promise<void> {
+  try {
+    await writeTogether((store) => {
+      store.delete(ENTRY)
+      store.delete(MARK)
+    })
+  } catch {
+    // No store means nothing to forget.
+  }
+}
+
+/** Several writes in one transaction: all of them land, or none. */
+async function writeTogether(ops: (store: IDBObjectStore) => void): Promise<void> {
+  const conn = await db()
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const tx = conn.transaction(STORE, 'readwrite')
+      ops(tx.objectStore(STORE))
+      tx.oncomplete = () => resolve()
+      tx.onerror = () => reject(tx.error)
+      tx.onabort = () => reject(tx.error)
+    })
+  } finally {
+    conn.close()
+  }
 }
 
 /**
@@ -187,7 +296,7 @@ export async function openSecret(): Promise<{ pubkey: string; secretKey: Uint8Ar
  */
 const CHANNEL = 'estiva-device-key'
 
-function announce(): void {
+export function announce(): void {
   try {
     const channel = new BroadcastChannel(CHANNEL)
     channel.postMessage('changed')
@@ -222,12 +331,11 @@ export async function openPubkey(): Promise<string | undefined> {
 export async function wipe(): Promise<void> {
   // Announced only when there was a key, so a page that hears its own wipe
   // (the signer) checks once more and stops, rather than wiping in a loop.
-  if (!(await openPubkey())) return
-  try {
-    await run('readwrite', (store) => store.delete(ENTRY))
-  } catch {
-    // No store means nothing to wipe.
+  if (!(await openPubkey())) {
+    await forget() // an unreadable key, or only its note: nothing to announce
+    return
   }
+  await forget()
   announce()
 }
 
