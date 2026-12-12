@@ -23,6 +23,21 @@ const buf = (bytes: Uint8Array) => new Uint8Array(bytes)
 const DB = 'estiva-device-key'
 const STORE = 'key'
 const ENTRY = 'current'
+/**
+ * A plain note kept beside the sealed key: whose key, and when. A key that is
+ * gone while this note stays was deleted on its own; a key that cannot be read
+ * back is the browser failing to restore its sealing key (PEEKS-6, Safari).
+ */
+const MARK = 'kept'
+
+/** What went wrong with the key kept here, reported once by the page that reads it. */
+export type KeyTrouble = 'unreadable' | 'undecryptable' | 'gone-mark-kept'
+let reportTrouble: (what: KeyTrouble) => void = () => {}
+
+/** Where the signer page sends {@link KeyTrouble}: its error reports. */
+export function onKeyTrouble(report: (what: KeyTrouble) => void): void {
+  reportTrouble = report
+}
 
 export interface LockedCopy {
   pubkey: string
@@ -158,6 +173,9 @@ export async function keep(secretKey: Uint8Array): Promise<string> {
   const sealed = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, seal, buf(secretKey))
   const pubkey = pubkeyOf(secretKey)
   await run('readwrite', (store) => store.put({ pubkey, seal, iv, sealed } satisfies Entry, ENTRY))
+  await run('readwrite', (store) => store.put({ pubkey, at: Date.now() }, MARK)).catch(
+    () => undefined,
+  )
   announce()
   return pubkey
 }
@@ -171,13 +189,40 @@ export async function openSecret(): Promise<{ pubkey: string; secretKey: Uint8Ar
   try {
     entry = await run<Entry | undefined>('readonly', (store) => store.get(ENTRY))
   } catch {
+    // There, but the browser cannot give it back (its sealing key did not
+    // survive): useless from now on, so forgotten, and the next tap keeps a new one.
+    reportTrouble('unreadable')
+    await forget()
     return undefined
   }
-  if (!entry) return undefined
-  const secretKey = new Uint8Array(
-    await crypto.subtle.decrypt({ name: 'AES-GCM', iv: buf(entry.iv) }, entry.seal, entry.sealed),
-  )
-  return { pubkey: entry.pubkey, secretKey }
+  if (!entry) {
+    const mark = await run<unknown>('readonly', (store) => store.get(MARK)).catch(() => undefined)
+    if (mark) {
+      reportTrouble('gone-mark-kept')
+      await forget()
+    }
+    return undefined
+  }
+  try {
+    const secretKey = new Uint8Array(
+      await crypto.subtle.decrypt({ name: 'AES-GCM', iv: buf(entry.iv) }, entry.seal, entry.sealed),
+    )
+    return { pubkey: entry.pubkey, secretKey }
+  } catch {
+    reportTrouble('undecryptable')
+    await forget()
+    return undefined
+  }
+}
+
+/** Delete the key and its note, whatever state they are in. */
+async function forget(): Promise<void> {
+  try {
+    await run('readwrite', (store) => store.delete(ENTRY))
+    await run('readwrite', (store) => store.delete(MARK))
+  } catch {
+    // No store means nothing to forget.
+  }
 }
 
 /**
@@ -187,7 +232,7 @@ export async function openSecret(): Promise<{ pubkey: string; secretKey: Uint8Ar
  */
 const CHANNEL = 'estiva-device-key'
 
-function announce(): void {
+export function announce(): void {
   try {
     const channel = new BroadcastChannel(CHANNEL)
     channel.postMessage('changed')
@@ -222,12 +267,11 @@ export async function openPubkey(): Promise<string | undefined> {
 export async function wipe(): Promise<void> {
   // Announced only when there was a key, so a page that hears its own wipe
   // (the signer) checks once more and stops, rather than wiping in a loop.
-  if (!(await openPubkey())) return
-  try {
-    await run('readwrite', (store) => store.delete(ENTRY))
-  } catch {
-    // No store means nothing to wipe.
+  if (!(await openPubkey())) {
+    await forget() // an unreadable key, or only its note: nothing to announce
+    return
   }
+  await forget()
   announce()
 }
 

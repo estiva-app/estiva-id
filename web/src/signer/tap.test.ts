@@ -13,6 +13,7 @@ const api = vi.hoisted(() => ({
 vi.mock('../api', () => api)
 const held = vi.hoisted(() => ({
   openPubkey: vi.fn(async (): Promise<string | undefined> => undefined),
+  announce: vi.fn(),
 }))
 vi.mock('../deviceKey', () => held)
 
@@ -84,5 +85,7 @@ describe('the passkey button inside an app on Safari', () => {
     await button.click()
     expect(api.tapAndOpenKey).not.toHaveBeenCalled()
     expect(button.disabled).toBe(true)
+    // The hidden signer may have missed the other tab's word: it is told again.
+    expect(held.announce).toHaveBeenCalled()
   })
 })

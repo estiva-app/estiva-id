@@ -85,6 +85,21 @@ describe('checking the sign-in', () => {
     expect(t.posts).toEqual([{ reply: { id: 'r1', error: 'not_signed_in' }, origin: PEEK }])
   })
 
+  it('answers an error, never silence, when the key kept here cannot be read', async () => {
+    const t = setup(signIn, { pubkey, secretKey })
+    const frame = new SignerFrame({
+      fetchLimits: async () => signIn,
+      openKey: async () => {
+        throw new DOMException('The operation failed', 'OperationError')
+      },
+      wipe: t.wipe,
+      unlockUrl: (app) => `https://id.estiva.app/unlock?app=${app}`,
+      post: (reply, origin) => t.posts.push({ reply, origin }),
+    })
+    await frame.handle(signRequest(), PEEK)
+    expect(t.posts).toEqual([{ reply: { id: 'r1', error: 'internal_error' }, origin: PEEK }])
+  })
+
   it('keeps the key when Estiva ID cannot be reached, offline or failing', async () => {
     const t = setup(signIn, { pubkey, secretKey })
     await t.frame.check()

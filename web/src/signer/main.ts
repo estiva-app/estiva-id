@@ -6,7 +6,8 @@
  * it frame this page (`frame-ancestors`, the registered apps on this domain)
  * and its address is a registered app's (`appAt`).
  */
-import { onKeyChange, openSecret, wipe } from '../deviceKey'
+import { onKeyChange, onKeyTrouble, openSecret, wipe } from '../deviceKey'
+import { reportError } from '../errorReports'
 import { CHECK_EVERY_MS, type LimitsAnswer, SignerFrame } from './frame'
 import type { Limits, Request } from './signer'
 
@@ -19,6 +20,10 @@ async function fetchLimits(): Promise<LimitsAnswer> {
 
 /** Safari keeps each app's frame storage apart: the app shows this page with a button, and the tap runs here (tap.ts). */
 const tapFrame = window.parent !== window && new URLSearchParams(location.search).get('tap') === '1'
+
+// A key this browser kept and then lost, or cannot read back (PEEKS-6: Safari
+// on iPhone asked again after a restart): one report per kind per frame.
+onKeyTrouble((what) => reportError(new Error(`device key ${what}`), 'error'))
 
 if (tapFrame) {
   void import('./tap')
