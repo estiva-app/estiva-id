@@ -31,7 +31,38 @@ const ENTRY = 'current'
 const MARK = 'kept'
 
 /** What went wrong with the key kept here, reported once by the page that reads it. */
-export type KeyTrouble = 'unreadable' | 'undecryptable' | 'gone-mark-kept'
+export type KeyTrouble =
+  | 'unreadable'
+  | 'undecryptable'
+  | 'gone-mark-kept'
+  | 'gone-store-new'
+  | 'gone-store-empty'
+  | `open-failed-${ErrorKind}`
+  | `read-failed-${ErrorKind}`
+type ErrorKind =
+  | 'unknown'
+  | 'invalidstate'
+  | 'abort'
+  | 'notfound'
+  | 'dataclone'
+  | 'quota'
+  | 'version'
+  | 'other'
+
+/** A browser's error, as a word the app may put in a report (no message text: it can carry anything). */
+function errorKind(error: unknown): ErrorKind {
+  const name = error instanceof DOMException ? error.name : ''
+  const kinds: Record<string, ErrorKind> = {
+    UnknownError: 'unknown',
+    InvalidStateError: 'invalidstate',
+    AbortError: 'abort',
+    NotFoundError: 'notfound',
+    DataCloneError: 'dataclone',
+    QuotaExceededError: 'quota',
+    VersionError: 'version',
+  }
+  return kinds[name] ?? 'other'
+}
 let reportTrouble: (what: KeyTrouble) => void = () => {}
 
 /**
@@ -143,10 +174,19 @@ interface Entry {
 }
 
 function db(): Promise<IDBDatabase> {
+  return openStore().then(({ conn }) => conn)
+}
+
+/** The store, and whether this open created it (it did not exist on this browser a moment ago). */
+function openStore(): Promise<{ conn: IDBDatabase; created: boolean }> {
   return new Promise((resolve, reject) => {
+    let created = false
     const request = indexedDB.open(DB, 1)
-    request.onupgradeneeded = () => request.result.createObjectStore(STORE)
-    request.onsuccess = () => resolve(request.result)
+    request.onupgradeneeded = () => {
+      created = true
+      request.result.createObjectStore(STORE)
+    }
+    request.onsuccess = () => resolve({ conn: request.result, created })
     request.onerror = () => reject(request.error)
   })
 }
@@ -181,6 +221,7 @@ export async function keep(secretKey: Uint8Array): Promise<string> {
     store.put({ pubkey, seal, iv, sealed } satisfies Entry, ENTRY)
     store.put({ pubkey, at: Date.now() }, MARK)
   })
+  setWitness(true)
   announce()
   return pubkey
 }
@@ -191,7 +232,11 @@ export async function keep(secretKey: Uint8Array): Promise<string> {
  */
 export async function openSecret(): Promise<{ pubkey: string; secretKey: Uint8Array } | undefined> {
   const found = await readKeyAndMark()
-  if (!found) return undefined
+  if (found.failed) {
+    // The store would not open or be read, twice: said, never taken for "no key".
+    reportTrouble(`${found.failed.at}-failed-${errorKind(found.failed.error)}`)
+    return undefined
+  }
   if (found.unreadable) {
     // There, but the browser cannot give it back (its sealing key did not
     // survive). Left alone: the next tap's keep() writes over it.
@@ -204,6 +249,10 @@ export async function openSecret(): Promise<{ pubkey: string; secretKey: Uint8Ar
       reportTrouble('gone-mark-kept')
       // Said once: the note goes, so the next read finds nothing to say.
       await run('readwrite', (store) => store.delete(MARK)).catch(() => undefined)
+    } else if (witnessed()) {
+      // The whole store went (new) or was emptied, while this page's plain storage kept its note.
+      reportTrouble(found.created ? 'gone-store-new' : 'gone-store-empty')
+      setWitness(false)
     }
     return undefined
   }
@@ -218,22 +267,41 @@ export async function openSecret(): Promise<{ pubkey: string; secretKey: Uint8Ar
   }
 }
 
+interface KeyRead {
+  entry?: Entry
+  mark?: unknown
+  unreadable?: boolean
+  /** The store did not exist before this read. */
+  created?: boolean
+  /** The store could not be opened or read: never the same as "no key". */
+  failed?: { at: 'open' | 'read'; error: unknown }
+}
+
+/** Before the one retry of a failed read: iOS Safari's lost IndexedDB connection comes back on a fresh one. */
+const RETRY_READ_MS = 300
+
 /**
  * The key and its note, read in one transaction so another tab's keep() is
- * seen whole or not at all. `undefined` when there is no store to read.
+ * seen whole or not at all. A failed open or read is tried once more.
  */
-async function readKeyAndMark(): Promise<
-  { entry?: Entry; mark?: unknown; unreadable?: boolean } | undefined
-> {
-  let conn: IDBDatabase
+async function readKeyAndMark(): Promise<KeyRead> {
+  const first = await readOnce()
+  if (!first.failed) return first
+  await new Promise((resolve) => setTimeout(resolve, RETRY_READ_MS))
+  return readOnce()
+}
+
+async function readOnce(): Promise<KeyRead> {
+  let opened: { conn: IDBDatabase; created: boolean }
   try {
-    conn = await db()
-  } catch {
-    return undefined
+    opened = await openStore()
+  } catch (error) {
+    return { failed: { at: 'open', error } }
   }
+  const { conn, created } = opened
   try {
-    return await new Promise((resolve) => {
-      const out: { entry?: Entry; mark?: unknown; unreadable?: boolean } = {}
+    return await new Promise<KeyRead>((resolve) => {
+      const out: KeyRead = { created }
       const tx = conn.transaction(STORE, 'readonly')
       const store = tx.objectStore(STORE)
       const entry = store.get(ENTRY)
@@ -251,11 +319,11 @@ async function readKeyAndMark(): Promise<
       }
       mark.onerror = (event) => event.preventDefault()
       tx.oncomplete = () => resolve(out)
-      tx.onerror = () => resolve(out)
-      tx.onabort = () => resolve(out)
+      // The whole read failed: not a missing key.
+      tx.onabort = () => resolve({ failed: { at: 'read', error: tx.error } })
     })
-  } catch {
-    return { unreadable: true }
+  } catch (error) {
+    return { failed: { at: 'read', error } }
   } finally {
     conn.close()
   }
@@ -270,6 +338,32 @@ async function forget(): Promise<void> {
     })
   } catch {
     // No store means nothing to forget.
+  }
+  setWitness(false)
+}
+
+/**
+ * A second note that a key is kept here, outside the key's own store
+ * (PEEKS-6): on Miky's iPhone a plain value in this page's storage outlived a
+ * Safari restart while the key did not. When the store comes back new or empty
+ * and this note is still here, the store itself was dropped.
+ */
+const WITNESS = 'estiva.deviceKey.kept'
+
+function setWitness(kept: boolean): void {
+  try {
+    if (kept) localStorage.setItem(WITNESS, '1')
+    else localStorage.removeItem(WITNESS)
+  } catch {
+    // No storage: the reason is simply not told.
+  }
+}
+
+function witnessed(): boolean {
+  try {
+    return localStorage.getItem(WITNESS) === '1'
+  } catch {
+    return false
   }
 }
 
