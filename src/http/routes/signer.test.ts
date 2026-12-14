@@ -125,7 +125,7 @@ describe('the phone’s copy of the key, locked to the half its cookie keeps (PE
     ciphertext: Buffer.alloc(48, 2).toString('base64url'),
   })
   const call = (method: string, id = ID, body?: unknown, headers: Record<string, string> = {}) =>
-    app.request(`/signer/copies/${id}`, {
+    app.request(`/signer-copies/${id}`, {
       method,
       headers: {
         cookie,
@@ -161,6 +161,12 @@ describe('the phone’s copy of the key, locked to the half its cookie keeps (PE
     expect((await call('PUT', 'b'.repeat(32), { ...copy(), pubkey: 'f'.repeat(64) })).status).toBe(
       403,
     )
+  })
+
+  it('no longer gives back a copy of a key the person has replaced', async () => {
+    expect((await call('PUT', ID, copy())).status).toBe(204)
+    await query(`update user_keys set status = 'rotated' where user_id = $1`, [userId])
+    expect((await call('GET', ID)).status).toBe(404)
   })
 
   it('deletes the copy when the sign-in that saved it signs out, so both halves go', async () => {

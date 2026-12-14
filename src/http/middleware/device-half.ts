@@ -14,6 +14,8 @@ import type { MiddlewareHandler } from 'hono'
 
 /** The cookie's name; the signer (web/src/deviceKey.ts) writes it under the same one. */
 export const DEVICE_HALF_COOKIE = 'estiva_half'
+/** The signer page's path. The copy itself lives at `/signer-copies/`, where this cookie never rides. */
+export const DEVICE_HALF_PATH = '/signer'
 
 export function withoutDeviceHalf(cookie: string): string {
   return cookie

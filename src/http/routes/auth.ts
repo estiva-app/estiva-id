@@ -94,6 +94,7 @@ import {
 import { createUserWithKey, findUserByEmail, findUserById } from '../../domain/users.js'
 import { badRequest, conflict, forbidden, notFound, unauthenticated } from '../../errors.js'
 import type { AppEnv } from '../app.js'
+import { DEVICE_HALF_COOKIE, DEVICE_HALF_PATH } from '../middleware/device-half.js'
 import { requireRecentTap } from '../middleware/recent-tap.js'
 import { requireAnySession, requireSession } from '../middleware/session.js'
 
@@ -833,6 +834,8 @@ export function authRoutes(): Hono<AppEnv> {
       requestId: c.get('requestId'),
     })
     deleteCookie(c, SESSION_COOKIE, { path: '/' })
+    // The phone's half goes too: its copy went with the sign-in (PEEKS-6).
+    deleteCookie(c, DEVICE_HALF_COOKIE, { path: DEVICE_HALF_PATH, secure: true })
     // The key opened on this browser goes with the sign-in (7c249c6b); the page
     // wipes it too, this covers a page that dies first. Only for a person
     // whose key opens on their device, so nobody else's storage is touched.

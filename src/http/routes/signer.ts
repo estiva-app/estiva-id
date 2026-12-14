@@ -3,7 +3,7 @@
  *
  *     GET /signer          the signer page, the one page Peek, Ship and Leaf show in a frame
  *     GET /signer/limits   who is signed in here, and what each app may sign; this origin only
- *     PUT|GET|DELETE /signer/copies/:id
+ *     PUT|GET|DELETE /signer-copies/:id
  *                          this sign-in's key copy, locked to the phone's half; this origin only
  *
  * why: https://github.com/estiva-app/estiva-docs/blob/main/decisions/a-persons-key-lives-only-on-their-devices-and-a-lost-key-is-replaced-not-restored.md
@@ -91,7 +91,7 @@ export function signerRoutes(): Hono<AppEnv> {
 
   // The phone's copy of the key, locked to the half its cookie keeps (PEEKS-6).
   // This sign-in's own, from the signer page on this origin only.
-  routes.use('/signer/copies/:id', requireSession, async (c, next) => {
+  routes.use('/signer-copies/:id', requireSession, async (c, next) => {
     if (c.req.header('sec-fetch-site') !== 'same-origin') {
       throw forbidden('Only the signer page keeps a copy')
     }
@@ -100,7 +100,7 @@ export function signerRoutes(): Hono<AppEnv> {
     await next()
   })
 
-  routes.put('/signer/copies/:id', bodyLimit({ maxSize: 1024 }), async (c) => {
+  routes.put('/signer-copies/:id', bodyLimit({ maxSize: 1024 }), async (c) => {
     const copy = readCopy(await c.req.json().catch(() => undefined))
     if (!copy) throw badRequest('Not a key copy')
     const { id: sessionId, userId } = c.get('session')
@@ -109,13 +109,13 @@ export function signerRoutes(): Hono<AppEnv> {
     return c.body(null, 204)
   })
 
-  routes.get('/signer/copies/:id', async (c) => {
+  routes.get('/signer-copies/:id', async (c) => {
     const copy = await findDeviceCopy(c.get('session').id, c.req.param('id'))
     if (!copy) throw notFound('No such copy')
     return c.json(copy)
   })
 
-  routes.delete('/signer/copies/:id', async (c) => {
+  routes.delete('/signer-copies/:id', async (c) => {
     await deleteDeviceCopy(c.get('session').id, c.req.param('id'))
     return c.body(null, 204)
   })

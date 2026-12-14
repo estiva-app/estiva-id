@@ -160,7 +160,7 @@ describe('the key, after Safari quits', () => {
     const id = (cookies.estiva_half ?? '').split('.')[0] ?? ''
     await page.wipe()
     expect(cookies.estiva_half).toBeUndefined()
-    expect(server.sent).toContainEqual({ method: 'DELETE', url: `/signer/copies/${id}` })
+    expect(server.sent).toContainEqual({ method: 'DELETE', url: `/signer-copies/${id}` })
 
     framed(SAFARI, cookies, memoryStore(), server)
     expect(await (await signerPage()).openSecret()).toBeUndefined()

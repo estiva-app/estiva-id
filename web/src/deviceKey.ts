@@ -455,7 +455,10 @@ function readHalf(): { id: string; half: Uint8Array; value: string } | undefined
     const value = pair?.slice(HALF.length + 1) ?? ''
     const [id, half] = value.split('.')
     if (!id || !half || !COPY_ID.test(id)) return undefined
-    return { id, half: fromB64u(half), value }
+    const bytes = fromB64u(half)
+    // Only a half this signer made: anything else is dropped and a new one made.
+    if (bytes.length !== 32) return undefined
+    return { id, half: bytes, value }
   } catch {
     return undefined
   }
@@ -472,7 +475,7 @@ function writeHalf(value: string | undefined): void {
   }
 }
 
-const copyUrl = (id: string) => `/signer/copies/${id}`
+const copyUrl = (id: string) => `/signer-copies/${id}`
 
 let remembered = false
 
@@ -530,11 +533,15 @@ async function recall(): Promise<Uint8Array | undefined> {
         fromB64u(copy.ciphertext),
       ),
     )
-    if (pubkeyOf(secretKey) !== copy.pubkey) return undefined
+    if (pubkeyOf(secretKey) !== copy.pubkey) throw new DOMException('Another key', 'OperationError')
     remembered = true
     writeHalf(kept.value)
     return secretKey
-  } catch {
+  } catch (error) {
+    recallFailedAt = Date.now()
+    // A half that does not open its copy opens nothing: dropped, so the next open makes a new one.
+    // A network error keeps it.
+    if (error instanceof DOMException && error.name === 'OperationError') writeHalf(undefined)
     return undefined
   }
 }

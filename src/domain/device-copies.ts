@@ -56,6 +56,7 @@ export async function saveDeviceCopy(
     `insert into device_copies (id, session_id, user_id, pubkey, iv, ciphertext)
      select $1, $2, $3, $4, $5, $6
        from user_keys k
+       join sessions s on s.id = $2 and s.user_id = $3 and ${liveSessionSql('s')}
       where k.user_id = $3 and k.pubkey = $4 and k.status = 'active'
      on conflict (id) do update
         set pubkey = excluded.pubkey, iv = excluded.iv, ciphertext = excluded.ciphertext,

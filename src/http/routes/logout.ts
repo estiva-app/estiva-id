@@ -49,6 +49,7 @@ import { deviceKeysFor } from '../../domain/locked-keys.js'
 import { SESSION_COOKIE, resolveSession, revokeSession } from '../../domain/sessions.js'
 import { badRequest } from '../../errors.js'
 import type { AppEnv } from '../app.js'
+import { DEVICE_HALF_COOKIE, DEVICE_HALF_PATH } from '../middleware/device-half.js'
 
 const requestSchema = z.object({
   client_id: z.string().min(1),
@@ -101,6 +102,8 @@ export function logoutRoutes(): Hono<AppEnv> {
 
     if (token) await revokeSession(token)
     deleteCookie(c, SESSION_COOKIE, { path: '/' })
+    // The phone's half goes too: its copy went with the sign-in (PEEKS-6).
+    deleteCookie(c, DEVICE_HALF_COOKIE, { path: DEVICE_HALF_PATH, secure: true })
     // Sign-out wipes the key opened on this browser (7c249c6b). The apps reach
     // this only by a top-level navigation, which runs no page of ours, so the
     // browser is told to clear Estiva ID's storage on the way through. Only for
