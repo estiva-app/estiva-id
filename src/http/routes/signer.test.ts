@@ -144,6 +144,15 @@ describe('the phone’s copy of the key, locked to the half its cookie keeps (PE
     expect(await response.json()).toEqual(copy())
   })
 
+  it('drops the phone’s half before Estiva ID’s own routes see the request', async () => {
+    const own = createApp()
+    own.get('/__cookie_seen', (c) => c.text(c.req.header('cookie') ?? '(none)'))
+    const response = await own.request('/__cookie_seen', {
+      headers: { cookie: `a=1; estiva_half=${ID}.c2VjcmV0LWhhbGY; b=2` },
+    })
+    expect(await response.text()).toBe('a=1; b=2')
+  })
+
   it('keeps no copy for another sign-in of the same person, nor of a key the person does not hold', async () => {
     await call('PUT', ID, copy())
     const other = `${SESSION_COOKIE}=${(await createSession({ userId })).token}`

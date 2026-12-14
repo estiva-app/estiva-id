@@ -505,14 +505,19 @@ async function remember(secretKey: Uint8Array): Promise<void> {
   if (response.ok) writeHalf(`${id}.${b64u(half)}`)
 }
 
+/** After a failed ask, the signer's checks wait this long before asking Estiva ID again. */
+const RECALL_AGAIN_MS = 60_000
+let recallFailedAt = Number.NEGATIVE_INFINITY
+
 /** The key, from the phone's half and Estiva ID's copy; undefined when either is gone. */
 async function recall(): Promise<Uint8Array | undefined> {
   if (!wipesOnQuit()) return undefined
   const kept = readHalf()
-  if (!kept) return undefined
+  if (!kept || Date.now() - recallFailedAt < RECALL_AGAIN_MS) return undefined
   try {
     const response = await fetch(copyUrl(kept.id), { credentials: 'same-origin' })
     if (!response.ok) {
+      recallFailedAt = Date.now()
       // Gone with a sign-out or a new key: this half opens nothing now. A network error keeps it.
       if (response.status === 404 || response.status === 401) writeHalf(undefined)
       return undefined

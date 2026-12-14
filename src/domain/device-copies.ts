@@ -78,6 +78,13 @@ export async function saveDeviceCopy(
                         order by created_at desc limit ${PER_SESSION})`,
     [sessionId],
   )
+  // A sign-in that ran out rather than signed out leaves copies nothing opens: they go too.
+  await query(
+    `delete from device_copies c
+      using sessions s
+      where c.user_id = $1 and s.id = c.session_id and not ${liveSessionSql('s')}`,
+    [userId],
+  )
   return 'saved'
 }
 
