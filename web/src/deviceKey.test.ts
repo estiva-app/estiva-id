@@ -101,7 +101,8 @@ describe('the key kept on this browser, after Safari quits', () => {
         const tx: { objectStore: () => unknown; oncomplete?: () => void } = {
           objectStore: () => ({ get: read }),
         }
-        setTimeout(() => tx.oncomplete?.(), 0)
+        // After the reads' answers: a transaction completes once its requests have.
+        queueMicrotask(() => queueMicrotask(() => tx.oncomplete?.()))
         return tx
       },
       close: () => {},
@@ -113,19 +114,39 @@ describe('the key kept on this browser, after Safari quits', () => {
     return request
   }
 
-  it('tells the app that only Estiva ID’s cookie outlived the quit, so the key was wiped with the frame’s storage', async () => {
+  /** The signer framed by `app`'s page, with Estiva ID's cookies as a browser keeps them. */
+  function framedIn(app: string, cookies: Record<string, string>) {
+    vi.stubGlobal('window', { parent: {} })
+    vi.stubGlobal('location', { protocol: 'https:', ancestorOrigins: [app] })
+    vi.stubGlobal('document', {
+      referrer: app,
+      get cookie() {
+        return Object.entries(cookies)
+          .map(([k, v]) => `${k}=${v}`)
+          .join('; ')
+      },
+      set cookie(line: string) {
+        const [pair, ...attrs] = line.split('; ')
+        const [name, value] = (pair ?? '').split('=') as [string, string]
+        if (attrs.includes('Max-Age=0')) delete cookies[name]
+        else cookies[name] = value
+      },
+    })
     vi.stubGlobal('indexedDB', { open: emptyStore })
-    // The cookie Estiva ID wrote when the key was kept, read back after the quit.
-    vi.stubGlobal('document', { cookie: 'other=x; estiva_key_kept=1' })
+  }
+
+  it('tells Peek that only Estiva ID’s cookie outlived the quit, once, so the key was wiped with the frame’s storage', async () => {
+    // The cookie Estiva ID wrote when the key was kept in Peek's frame, read back after the quit.
+    framedIn('https://peek.estiva.app', { other: 'x', estiva_key_kept_peek_estiva_app: '1' })
     const troubles: string[] = []
     onKeyTrouble((what) => troubles.push(what))
+    expect(await openSecret()).toBeUndefined()
     expect(await openSecret()).toBeUndefined()
     expect(troubles).toEqual(['gone-cookie-kept'])
   })
 
-  it('says nothing on a browser that never kept a key', async () => {
-    vi.stubGlobal('indexedDB', { open: emptyStore })
-    vi.stubGlobal('document', { cookie: 'other=x' })
+  it('says nothing in Ship, where no key was kept, though Peek’s note is in the same cookies', async () => {
+    framedIn('https://ship.estiva.app', { estiva_key_kept_peek_estiva_app: '1' })
     const troubles: string[] = []
     onKeyTrouble((what) => troubles.push(what))
     expect(await openSecret()).toBeUndefined()
