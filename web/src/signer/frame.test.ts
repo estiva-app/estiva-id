@@ -149,17 +149,16 @@ describe('a request held while the key is locked', () => {
   it('is answered at once when the key opens while a check is running, not at the next interval', async () => {
     const posts: Reply[] = []
     let key: OpenKey | undefined
-    let frame: SignerFrame | undefined
     let tapMeanwhile = false
     let reads = 0
-    frame = new SignerFrame({
+    const frame: SignerFrame = new SignerFrame({
       fetchLimits: async () => signIn,
       openKey: async () => {
         const seen = key
         // The tap frame opens the key and says so while this check is retrying the held request.
         if (tapMeanwhile && ++reads === 2) {
           key = { pubkey, secretKey }
-          void frame?.check()
+          void frame.check()
         }
         return seen
       },
