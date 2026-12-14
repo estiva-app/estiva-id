@@ -3,6 +3,8 @@
  *
  *     GET /signer          the signer page, the one page Peek, Ship and Leaf show in a frame
  *     GET /signer/limits   who is signed in here, and what each app may sign; this origin only
+ *     PUT|GET|DELETE /signer-copies/:id
+ *                          this sign-in's key copy, locked to the phone's half; this origin only
  *
  * why: https://github.com/estiva-app/estiva-docs/blob/main/decisions/a-persons-key-lives-only-on-their-devices-and-a-lost-key-is-replaced-not-restored.md
  *
@@ -23,12 +25,20 @@
  * person signs is the point of the move.
  */
 import { Hono } from 'hono'
+import { bodyLimit } from 'hono/body-limit'
 import { config } from '../../config.js'
+import {
+  deleteDeviceCopy,
+  findDeviceCopy,
+  isCopyId,
+  readCopy,
+  saveDeviceCopy,
+} from '../../domain/device-copies.js'
 import { getActivePubkey } from '../../domain/keys.js'
 import { deviceKeysFor } from '../../domain/locked-keys.js'
 import { loadSignerApps } from '../../domain/signer-apps.js'
 import { findUserById } from '../../domain/users.js'
-import { forbidden, notFound, unauthenticated } from '../../errors.js'
+import { badRequest, forbidden, notFound, unauthenticated } from '../../errors.js'
 import type { AppEnv } from '../app.js'
 import { requireSession } from '../middleware/session.js'
 import { readUiFile } from '../ui.js'
@@ -77,6 +87,37 @@ export function signerRoutes(): Hono<AppEnv> {
       },
       apps,
     })
+  })
+
+  // The phone's copy of the key, locked to the half its cookie keeps (PEEKS-6).
+  // This sign-in's own, from the signer page on this origin only.
+  routes.use('/signer-copies/:id', requireSession, async (c, next) => {
+    if (c.req.header('sec-fetch-site') !== 'same-origin') {
+      throw forbidden('Only the signer page keeps a copy')
+    }
+    if (!isCopyId(c.req.param('id') ?? '')) throw notFound('No such copy')
+    c.header('cache-control', 'no-store')
+    await next()
+  })
+
+  routes.put('/signer-copies/:id', bodyLimit({ maxSize: 1024 }), async (c) => {
+    const copy = readCopy(await c.req.json().catch(() => undefined))
+    if (!copy) throw badRequest('Not a key copy')
+    const { id: sessionId, userId } = c.get('session')
+    const saved = await saveDeviceCopy(sessionId, userId, c.req.param('id'), copy)
+    if (saved === 'refused') throw forbidden('Not a copy of your key for this sign-in')
+    return c.body(null, 204)
+  })
+
+  routes.get('/signer-copies/:id', async (c) => {
+    const copy = await findDeviceCopy(c.get('session').id, c.req.param('id'))
+    if (!copy) throw notFound('No such copy')
+    return c.json(copy)
+  })
+
+  routes.delete('/signer-copies/:id', async (c) => {
+    await deleteDeviceCopy(c.get('session').id, c.req.param('id'))
+    return c.body(null, 204)
   })
 
   return routes

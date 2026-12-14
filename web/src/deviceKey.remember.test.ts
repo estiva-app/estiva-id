@@ -1,0 +1,196 @@
+/**
+ * Remembered by this phone (PEEKS-6): Safari wipes the signer frame's storage
+ * when it quits, and the key comes back from the phone's half (a cookie) and
+ * Estiva ID's copy locked to it, with no tap. Each test loads the signer's
+ * module afresh, as a page does.
+ */
+import { schnorr } from '@noble/curves/secp256k1'
+import { bytesToHex } from '@noble/hashes/utils'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+
+const SAFARI =
+  'Mozilla/5.0 (iPhone; CPU iPhone OS 18_2 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.2 Mobile/15E148 Safari/604.1'
+const CHROME =
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
+
+/** The frame's IndexedDB: a store that keeps what it is given, until the quit replaces it. */
+function memoryStore() {
+  const data = new Map<string, unknown>()
+  const request = (result: () => unknown) => {
+    const r: { result?: unknown; onsuccess?: () => void } = {}
+    queueMicrotask(() => {
+      r.result = result()
+      r.onsuccess?.()
+    })
+    return r
+  }
+  return {
+    data,
+    open: () => {
+      const opening: { result?: unknown; onsuccess?: () => void } = {}
+      queueMicrotask(() => {
+        opening.result = {
+          transaction: () => {
+            const tx: { objectStore: () => unknown; oncomplete?: () => void } = {
+              objectStore: () => ({
+                get: (key: string) => request(() => data.get(key)),
+                put: (value: unknown, key: string) => request(() => data.set(key, value)),
+                delete: (key: string) => request(() => data.delete(key)),
+              }),
+            }
+            queueMicrotask(() => queueMicrotask(() => queueMicrotask(() => tx.oncomplete?.())))
+            return tx
+          },
+          close: () => {},
+        }
+        opening.onsuccess?.()
+      })
+      return opening
+    },
+  }
+}
+
+/** Estiva ID's side: the copies it keeps, and every request the signer sent. */
+function estivaId() {
+  const copies = new Map<string, string>()
+  const sent: { method: string; url: string; body?: string }[] = []
+  let signedOut = false
+  const fetch = async (url: string, init: RequestInit = {}) => {
+    const method = init.method ?? 'GET'
+    sent.push({ method, url, ...(init.body ? { body: String(init.body) } : {}) })
+    const id = url.split('/').pop() ?? ''
+    if (method === 'PUT') copies.set(id, String(init.body))
+    if (method === 'DELETE') copies.delete(id)
+    if (method === 'GET') {
+      const copy = signedOut ? undefined : copies.get(id)
+      return copy ? new Response(copy, { status: 200 }) : new Response('', { status: 404 })
+    }
+    return new Response(null, { status: 204 })
+  }
+  const signOut = () => {
+    signedOut = true
+  }
+  return { copies, sent, fetch, signOut }
+}
+
+/** The signer framed by Peek, on `agent`, with Estiva ID's cookies as the browser keeps them. */
+function framed(
+  agent: string,
+  cookies: Record<string, string>,
+  store: ReturnType<typeof memoryStore>,
+  server: ReturnType<typeof estivaId>,
+) {
+  vi.stubGlobal('window', { parent: {} })
+  vi.stubGlobal('navigator', { userAgent: agent })
+  vi.stubGlobal('location', { protocol: 'https:' })
+  vi.stubGlobal('BroadcastChannel', undefined)
+  vi.stubGlobal('localStorage', { getItem: () => null, setItem: () => {}, removeItem: () => {} })
+  vi.stubGlobal('document', {
+    get cookie() {
+      return Object.entries(cookies)
+        .map(([k, v]) => `${k}=${v}`)
+        .join('; ')
+    },
+    set cookie(line: string) {
+      const [pair, ...attrs] = line.split('; ')
+      const at = (pair ?? '').indexOf('=')
+      const name = (pair ?? '').slice(0, at)
+      if (attrs.includes('Max-Age=0')) delete cookies[name]
+      else cookies[name] = (pair ?? '').slice(at + 1)
+    },
+  })
+  vi.stubGlobal('indexedDB', { open: store.open })
+  vi.stubGlobal('fetch', server.fetch)
+}
+
+/** The signer's module as a fresh page loads it. */
+async function signerPage() {
+  vi.resetModules()
+  return import('./deviceKey')
+}
+
+const secretKey = schnorr.utils.randomPrivateKey()
+const pubkey = bytesToHex(schnorr.getPublicKey(secretKey))
+
+afterEach(() => {
+  vi.unstubAllGlobals()
+})
+
+describe('the key, after Safari quits', () => {
+  it('comes back from the phone’s half and Estiva ID’s copy, with no tap, and is kept in the frame again', async () => {
+    const cookies: Record<string, string> = {}
+    const server = estivaId()
+    framed(SAFARI, cookies, memoryStore(), server)
+    const first = await signerPage()
+    await first.keep(secretKey)
+    expect((await first.openSecret())?.pubkey).toBe(pubkey)
+    await vi.waitFor(() => expect(cookies.estiva_half).toBeDefined())
+
+    // Safari quits: the frame's storage is new and empty, the cookie stays.
+    const afterQuit = memoryStore()
+    framed(SAFARI, cookies, afterQuit, server)
+    const opened = await (await signerPage()).openSecret()
+    expect(opened?.pubkey).toBe(pubkey)
+    expect(bytesToHex(opened?.secretKey ?? new Uint8Array())).toBe(bytesToHex(secretKey))
+    expect(afterQuit.data.has('current')).toBe(true)
+  })
+
+  it('never sends the phone’s half to Estiva ID: the copy it keeps does not hold it', async () => {
+    const cookies: Record<string, string> = {}
+    const server = estivaId()
+    framed(SAFARI, cookies, memoryStore(), server)
+    const page = await signerPage()
+    await page.keep(secretKey)
+    await page.openSecret()
+    await vi.waitFor(() => expect(cookies.estiva_half).toBeDefined())
+    const half = (cookies.estiva_half ?? '').split('.')[1] ?? ''
+    expect(half.length).toBeGreaterThan(40)
+    expect(server.sent.map((r) => r.body ?? '').join(' ')).not.toContain(half)
+    expect(server.sent.map((r) => r.body ?? '').join(' ')).not.toContain(bytesToHex(secretKey))
+  })
+
+  it('asks for a tap once the person signed out: both halves are gone', async () => {
+    const cookies: Record<string, string> = {}
+    const server = estivaId()
+    framed(SAFARI, cookies, memoryStore(), server)
+    const page = await signerPage()
+    await page.keep(secretKey)
+    await page.openSecret()
+    await vi.waitFor(() => expect(cookies.estiva_half).toBeDefined())
+    const id = (cookies.estiva_half ?? '').split('.')[0] ?? ''
+    await page.wipe()
+    expect(cookies.estiva_half).toBeUndefined()
+    expect(server.sent).toContainEqual({ method: 'DELETE', url: `/signer-copies/${id}` })
+
+    framed(SAFARI, cookies, memoryStore(), server)
+    expect(await (await signerPage()).openSecret()).toBeUndefined()
+  })
+
+  it('asks for a tap when Estiva ID no longer holds the copy (signed out elsewhere), and drops the half', async () => {
+    const cookies: Record<string, string> = {}
+    const server = estivaId()
+    framed(SAFARI, cookies, memoryStore(), server)
+    const page = await signerPage()
+    await page.keep(secretKey)
+    await page.openSecret()
+    await vi.waitFor(() => expect(cookies.estiva_half).toBeDefined())
+    server.signOut()
+
+    framed(SAFARI, cookies, memoryStore(), server)
+    expect(await (await signerPage()).openSecret()).toBeUndefined()
+    expect(cookies.estiva_half).toBeUndefined()
+  })
+})
+
+describe('on a browser that keeps the frame’s storage', () => {
+  it('keeps no copy at Estiva ID and no half in a cookie (Chrome)', async () => {
+    const cookies: Record<string, string> = {}
+    const server = estivaId()
+    framed(CHROME, cookies, memoryStore(), server)
+    const page = await signerPage()
+    await page.keep(secretKey)
+    expect((await page.openSecret())?.pubkey).toBe(pubkey)
+    expect(server.sent).toEqual([])
+    expect(cookies).toEqual({})
+  })
+})

@@ -1,3 +1,4 @@
+import { Hono } from 'hono'
 /**
  * The signer on the person's device (deabcb2d): what the signer page learns
  * from Estiva ID, and who may read it. The page reads each app's limits with
@@ -7,10 +8,11 @@
  */
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { closePool, query } from '../../db/pool.js'
-import { SESSION_COOKIE, createSession } from '../../domain/sessions.js'
+import { SESSION_COOKIE, createSession, revokeSession } from '../../domain/sessions.js'
 import { createUserWithKey } from '../../domain/users.js'
 import { prepareDatabase, truncateAll } from '../../test/db.js'
 import { createApp } from '../app.js'
+import { dropDeviceHalf } from '../middleware/device-half.js'
 import { uiIsBuilt } from '../ui.js'
 
 let app: ReturnType<typeof createApp>
@@ -111,5 +113,92 @@ describe('the signer page', () => {
     expect(csp).toContain('http://localhost:5173')
     expect(csp).not.toContain('127.0.0.1')
     expect(response.headers.get('x-frame-options')).toBeNull()
+  })
+})
+
+describe('the phone’s copy of the key, locked to the half its cookie keeps (PEEKS-6)', () => {
+  const ID = 'a'.repeat(32)
+  // A real copy's sizes: a 12-byte iv, the 32-byte key with AES-GCM's 16-byte tag.
+  const copy = () => ({
+    pubkey,
+    iv: Buffer.alloc(12, 1).toString('base64url'),
+    ciphertext: Buffer.alloc(48, 2).toString('base64url'),
+  })
+  const call = (method: string, id = ID, body?: unknown, headers: Record<string, string> = {}) =>
+    app.request(`/signer-copies/${id}`, {
+      method,
+      headers: {
+        cookie,
+        'sec-fetch-site': 'same-origin',
+        'content-type': 'application/json',
+        ...headers,
+      },
+      ...(body ? { body: JSON.stringify(body) } : {}),
+    })
+
+  it('gives the copy back to the sign-in that saved it, with the phone’s half riding along in the cookie', async () => {
+    const half = { cookie: `estiva_half=${ID}.c2VjcmV0LWhhbGY; ${cookie}` }
+    expect((await call('PUT', ID, copy(), half)).status).toBe(204)
+    const response = await call('GET', ID, undefined, half)
+    expect(response.status).toBe(200)
+    expect(await response.json()).toEqual(copy())
+  })
+
+  it('drops the phone’s half before Estiva ID’s own routes see the request', async () => {
+    const own = createApp()
+    own.get('/__cookie_seen', (c) => c.text(c.req.header('cookie') ?? '(none)'))
+    const response = await own.request('/__cookie_seen', {
+      headers: { cookie: `a=1; estiva_half=${ID}.c2VjcmV0LWhhbGY; b=2` },
+    })
+    expect(await response.text()).toBe('a=1; b=2')
+  })
+
+  it('keeps no copy for another sign-in of the same person, nor of a key the person does not hold', async () => {
+    await call('PUT', ID, copy())
+    const other = `${SESSION_COOKIE}=${(await createSession({ userId })).token}`
+    expect((await call('GET', ID, undefined, { cookie: other })).status).toBe(404)
+    expect((await call('PUT', ID, copy(), { cookie: other })).status).toBe(403)
+    expect((await call('PUT', 'b'.repeat(32), { ...copy(), pubkey: 'f'.repeat(64) })).status).toBe(
+      403,
+    )
+  })
+
+  it('no longer gives back a copy of a key the person has replaced', async () => {
+    expect((await call('PUT', ID, copy())).status).toBe(204)
+    await query(`update user_keys set status = 'rotated' where user_id = $1`, [userId])
+    expect((await call('GET', ID)).status).toBe(404)
+  })
+
+  it('deletes the copy when the sign-in that saved it signs out, so both halves go', async () => {
+    const session = await createSession({ userId })
+    await call('PUT', ID, copy(), { cookie: `${SESSION_COOKIE}=${session.token}` })
+    await revokeSession(session.token)
+    const left = await query('select count(*)::int as n from device_copies where id = $1', [ID])
+    expect(left.rows[0]?.n).toBe(0)
+  })
+
+  it('is kept and read only from the signer page’s own origin', async () => {
+    expect((await call('PUT', ID, copy(), { 'sec-fetch-site': 'same-site' })).status).toBe(403)
+    await call('PUT', ID, copy())
+    expect((await call('GET', ID, undefined, { 'sec-fetch-site': 'cross-site' })).status).toBe(403)
+  })
+
+  it('refuses anything that is not a copy, and drops one the signer deletes', async () => {
+    expect((await call('PUT', ID, { ...copy(), ciphertext: 'not-a-key' })).status).toBe(400)
+    await call('PUT', ID, copy())
+    expect((await call('DELETE', ID)).status).toBe(204)
+    expect((await call('GET', ID)).status).toBe(404)
+  })
+})
+
+describe('the phone’s half, on arrival', () => {
+  it('reaches no route: only the other cookies go on', async () => {
+    const seen = new Hono()
+      .use(dropDeviceHalf)
+      .get('/', (c) => c.text(c.req.header('cookie') ?? '(none)'))
+    const half = 'estiva_half=0123.c2VjcmV0'
+    const sent = async (cookie: string) => (await seen.request('/', { headers: { cookie } })).text()
+    expect(await sent(`a=1; ${half}; b=2`)).toBe('a=1; b=2')
+    expect(await sent(half)).toBe('(none)')
   })
 })

@@ -11,6 +11,7 @@ import { type ServerErrorContext, reportServerError, signedInAs } from '../domai
 import type { Session } from '../domain/sessions.js'
 import { AppError, toErrorBody, unavailable } from '../errors.js'
 import { type Logger, logger } from '../logger.js'
+import { dropDeviceHalf } from './middleware/device-half.js'
 import { adminRoutes } from './routes/admin.js'
 import { authRoutes } from './routes/auth.js'
 import { authorizeRoutes } from './routes/authorize.js'
@@ -60,6 +61,9 @@ export function isDatabaseTimeout(error: unknown): boolean {
 
 export function createApp(): Hono<AppEnv> {
   const app = new Hono<AppEnv>()
+
+  // First: the phone's half of its key copy never reaches anything below.
+  app.use('*', dropDeviceHalf)
 
   app.use('*', async (c, next) => {
     const requestId = c.req.header('x-request-id') ?? randomUUID()
