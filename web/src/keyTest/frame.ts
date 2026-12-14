@@ -146,6 +146,32 @@ function serveSigner(): void {
   })
 }
 
+/**
+ * A cookie note beside the test key (PEEKS-6, 14 Dec). Safari wipes this
+ * frame's storage when it quits; Estiva ID's cookies are expected to outlive
+ * it, and the signer's own note did not on Miky's iPhone. Each check says
+ * whether the note was there, writes it if not, and says whether the write
+ * stuck, so one visit, a quit and a second visit tell refused from wiped.
+ * One per app, as Safari keeps each app's frame apart; it holds a time only.
+ */
+function cookieName(): string | undefined {
+  const parent = parentOrigin()
+  return parent ? `estiva_kt_${new URL(parent).hostname.replace(/[^a-z0-9]/g, '_')}` : undefined
+}
+
+function cookieKept(): boolean {
+  const name = cookieName()
+  if (!name) return false
+  return document.cookie.split('; ').some((pair) => pair.startsWith(`${name}=`))
+}
+
+function writeCookie(): void {
+  const name = cookieName()
+  if (!name) return
+  const secure = location.protocol === 'https:' ? '; Secure' : ''
+  document.cookie = `${name}=${Date.now()}; Path=/key-test; Max-Age=${7 * 86_400}; SameSite=Lax${secure}`
+}
+
 function parentOrigin(): string | undefined {
   const fromAncestors = window.location.ancestorOrigins?.[0]
   const candidate =
@@ -180,11 +206,16 @@ async function check(app: string, offerTap: boolean): Promise<void> {
   const savedAt = fromIdb?.savedAt ?? fromLs?.savedAt
   const daysAgo = savedAt ? Math.floor((Date.now() - savedAt) / 86_400_000) : undefined
   const own = (fromIdb ?? fromLs)?.own === true
+  const cookie = cookieKept()
+  if (!cookie) writeCookie()
   const kept = {
     localStorage: fromLs !== undefined,
     indexedDb: fromIdb !== undefined,
     daysAgo,
     ...(own ? { own } : {}),
+    cookie,
+    // Written just now: whether Safari let this frame keep it at all.
+    ...(cookie ? {} : { cookieWrites: cookieKept() }),
   }
   const here = kept.indexedDb || kept.localStorage
   // Peek always asks for the tap. Ship and Leaf ask only where nothing was

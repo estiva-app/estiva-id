@@ -58,6 +58,10 @@ export interface Kept {
   daysAgo?: number
   /** What was kept is the app's own copy, stored by a tap inside it (Safari). */
   own?: boolean
+  /** Estiva ID's cookie note was there when the check ran (PEEKS-6: does it outlive a Safari quit?). */
+  cookie?: boolean
+  /** The note was not there, was written just now, and could be read back. */
+  cookieWrites?: boolean
 }
 
 export type KeyTestResult =
@@ -120,11 +124,15 @@ function kept(v: unknown): Kept | undefined {
       ? days
       : undefined
   const own = bool(v.own)
+  const cookie = bool(v.cookie)
+  const cookieWrites = bool(v.cookieWrites)
   return {
     localStorage,
     indexedDb,
     ...(daysAgo !== undefined ? { daysAgo } : {}),
     ...(own !== undefined ? { own } : {}),
+    ...(cookie !== undefined ? { cookie } : {}),
+    ...(cookieWrites !== undefined ? { cookieWrites } : {}),
   }
 }
 
