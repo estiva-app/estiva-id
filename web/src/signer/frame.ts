@@ -73,13 +73,28 @@ export class SignerFrame {
     return this.signIn.state
   }
 
-  /** Check the sign-in now; concurrent callers share one check. */
+  /**
+   * Check the sign-in now; concurrent callers share one check. A call during a
+   * check (the key opened in another frame meanwhile) runs one more right after,
+   * so what it held is not left for the next interval.
+   */
   check(): Promise<void> {
-    this.checking ??= this.runCheck().finally(() => {
+    if (this.checking) {
+      this.again = true
+      return this.checking
+    }
+    this.checking = (async () => {
+      do {
+        this.again = false
+        await this.runCheck()
+      } while (this.again)
+    })().finally(() => {
       this.checking = undefined
     })
     return this.checking
   }
+
+  private again = false
 
   private async runCheck(): Promise<void> {
     let found: LimitsAnswer

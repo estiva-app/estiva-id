@@ -146,6 +146,36 @@ describe('checking the sign-in', () => {
 })
 
 describe('a request held while the key is locked', () => {
+  it('is answered at once when the key opens while a check is running, not at the next interval', async () => {
+    const posts: Reply[] = []
+    let key: OpenKey | undefined
+    let tapMeanwhile = false
+    let reads = 0
+    const frame: SignerFrame = new SignerFrame({
+      fetchLimits: async () => signIn,
+      openKey: async () => {
+        const seen = key
+        // The tap frame opens the key and says so while this check is retrying the held request.
+        if (tapMeanwhile && ++reads === 2) {
+          key = { pubkey, secretKey }
+          void frame.check()
+        }
+        return seen
+      },
+      wipe: async () => {},
+      unlockUrl: (app) => `https://id.estiva.app/unlock?app=${app}`,
+      post: (reply) => posts.push(reply),
+      now: () => 1_000_000,
+    })
+    await frame.handle(signRequest('held'), PEEK)
+    expect(posts[0]).toMatchObject({ id: 'held', result: 'auth_url' })
+    tapMeanwhile = true
+    await frame.check()
+    expect(posts).toHaveLength(2)
+    expect(posts[1]).toMatchObject({ id: 'held', result: expect.any(String) })
+    expect(JSON.parse((posts[1] as { result: string }).result).pubkey).toBe(pubkey)
+  })
+
   it('is answered with its own id once the key opens, after one challenge', async () => {
     const t = setup(signIn, undefined)
     await t.frame.handle(signRequest('held'), PEEK)

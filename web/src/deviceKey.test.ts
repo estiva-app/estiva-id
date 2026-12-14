@@ -1,7 +1,7 @@
 import { schnorr } from '@noble/curves/secp256k1'
 import { bytesToHex } from '@noble/hashes/utils'
-import { describe, expect, it } from 'vitest'
-import { lock, open, withoutLock } from './deviceKey'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { lock, onKeyTrouble, open, openSecret, withoutLock } from './deviceKey'
 
 const secretKey = schnorr.utils.randomPrivateKey()
 const passkeyLock = crypto.getRandomValues(new Uint8Array(32))
@@ -43,5 +43,41 @@ describe('the tap sent to Estiva ID', () => {
     }
     const sent = JSON.parse(JSON.stringify(withoutLock(tap)))
     expect(sent.clientExtensionResults).toEqual({ credProps: {} })
+  })
+})
+
+describe('the key kept on this browser, when its store will not open', () => {
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.unstubAllGlobals()
+    onKeyTrouble(() => {})
+  })
+
+  it('answers with a reason when the store never answers at all, instead of hanging', async () => {
+    vi.useFakeTimers()
+    // WebKit's open that fires neither success nor error.
+    vi.stubGlobal('indexedDB', { open: () => ({}) })
+    const troubles: string[] = []
+    onKeyTrouble((what) => troubles.push(what))
+    const reading = openSecret()
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(await reading).toBeUndefined()
+    expect(troubles).toEqual(['open-failed-timeout'])
+  })
+
+  it('tells the app the store would not open (after one retry), never that no key was kept', async () => {
+    vi.useFakeTimers()
+    // iOS Safari after a restart: "Connection to Indexed Database server lost".
+    vi.stubGlobal('indexedDB', {
+      open: () => {
+        throw new DOMException('Connection to Indexed Database server lost', 'UnknownError')
+      },
+    })
+    const troubles: string[] = []
+    onKeyTrouble((what) => troubles.push(what))
+    const reading = openSecret()
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(await reading).toBeUndefined()
+    expect(troubles).toEqual(['open-failed-unknown'])
   })
 })

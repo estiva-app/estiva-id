@@ -31,7 +31,43 @@ const ENTRY = 'current'
 const MARK = 'kept'
 
 /** What went wrong with the key kept here, reported once by the page that reads it. */
-export type KeyTrouble = 'unreadable' | 'undecryptable' | 'gone-mark-kept'
+export type KeyTrouble =
+  | 'unreadable'
+  | 'undecryptable'
+  | 'gone-mark-kept'
+  | 'gone-store'
+  | `open-failed-${ErrorKind}`
+  | `read-failed-${ErrorKind}`
+/** At most 12 letters: Peek reports a reason of up to 24 characters (`read-failed-` + this). */
+type ErrorKind =
+  | 'unknown'
+  | 'invalidstate'
+  | 'abort'
+  | 'notfound'
+  | 'notreadable'
+  | 'timeout'
+  | 'dataclone'
+  | 'quota'
+  | 'version'
+  | 'other'
+
+/** A browser's error, as a word the app may put in a report (no message text: it can carry anything). */
+function errorKind(error: unknown): ErrorKind {
+  const name = error instanceof DOMException ? error.name : ''
+  const kinds: Record<string, ErrorKind> = {
+    UnknownError: 'unknown',
+    InvalidStateError: 'invalidstate',
+    AbortError: 'abort',
+    NotFoundError: 'notfound',
+    NotReadableError: 'notreadable',
+    TimeoutError: 'timeout',
+    TransactionInactiveError: 'invalidstate',
+    DataCloneError: 'dataclone',
+    QuotaExceededError: 'quota',
+    VersionError: 'version',
+  }
+  return kinds[name] ?? 'other'
+}
 let reportTrouble: (what: KeyTrouble) => void = () => {}
 
 /**
@@ -181,6 +217,7 @@ export async function keep(secretKey: Uint8Array): Promise<string> {
     store.put({ pubkey, seal, iv, sealed } satisfies Entry, ENTRY)
     store.put({ pubkey, at: Date.now() }, MARK)
   })
+  setWitness(true)
   announce()
   return pubkey
 }
@@ -191,7 +228,11 @@ export async function keep(secretKey: Uint8Array): Promise<string> {
  */
 export async function openSecret(): Promise<{ pubkey: string; secretKey: Uint8Array } | undefined> {
   const found = await readKeyAndMark()
-  if (!found) return undefined
+  if (found.failed) {
+    // The store would not open or be read, twice: said, never taken for "no key".
+    reportTrouble(`${found.failed.at}-failed-${errorKind(found.failed.error)}`)
+    return undefined
+  }
   if (found.unreadable) {
     // There, but the browser cannot give it back (its sealing key did not
     // survive). Left alone: the next tap's keep() writes over it.
@@ -202,8 +243,13 @@ export async function openSecret(): Promise<{ pubkey: string; secretKey: Uint8Ar
   if (!entry) {
     if (found.mark) {
       reportTrouble('gone-mark-kept')
-      // Said once: the note goes, so the next read finds nothing to say.
+      // Said once: both notes go, so the next read finds nothing to say.
+      setWitness(false)
       await run('readwrite', (store) => store.delete(MARK)).catch(() => undefined)
+    } else if (witnessed()) {
+      // The whole store went or was emptied, while this page's plain storage kept its note.
+      reportTrouble('gone-store')
+      setWitness(false)
     }
     return undefined
   }
@@ -218,22 +264,55 @@ export async function openSecret(): Promise<{ pubkey: string; secretKey: Uint8Ar
   }
 }
 
+interface KeyRead {
+  entry?: Entry
+  mark?: unknown
+  unreadable?: boolean
+  /** The store could not be opened or read: never the same as "no key". */
+  failed?: { at: 'open' | 'read'; error: unknown }
+}
+
+/** Before the one retry of a failed read: iOS Safari's lost IndexedDB connection comes back on a fresh one. */
+const RETRY_READ_MS = 300
+
 /**
  * The key and its note, read in one transaction so another tab's keep() is
- * seen whole or not at all. `undefined` when there is no store to read.
+ * seen whole or not at all. A failed open or read is tried once more.
  */
-async function readKeyAndMark(): Promise<
-  { entry?: Entry; mark?: unknown; unreadable?: boolean } | undefined
-> {
+async function readKeyAndMark(): Promise<KeyRead> {
+  const first = await readInTime()
+  if (!first.failed) return first
+  await new Promise((resolve) => setTimeout(resolve, RETRY_READ_MS))
+  return readInTime()
+}
+
+/** WebKit's open can hang, answering neither way: the signer must still answer the app. */
+const READ_WITHIN_MS = 3_000
+
+function readInTime(): Promise<KeyRead> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(
+      () =>
+        resolve({ failed: { at: 'open', error: new DOMException('no answer', 'TimeoutError') } }),
+      READ_WITHIN_MS,
+    )
+    void readOnce().then((read) => {
+      clearTimeout(timer)
+      resolve(read)
+    })
+  })
+}
+
+async function readOnce(): Promise<KeyRead> {
   let conn: IDBDatabase
   try {
     conn = await db()
-  } catch {
-    return undefined
+  } catch (error) {
+    return { failed: { at: 'open', error } }
   }
   try {
-    return await new Promise((resolve) => {
-      const out: { entry?: Entry; mark?: unknown; unreadable?: boolean } = {}
+    return await new Promise<KeyRead>((resolve) => {
+      const out: KeyRead = {}
       const tx = conn.transaction(STORE, 'readonly')
       const store = tx.objectStore(STORE)
       const entry = store.get(ENTRY)
@@ -241,9 +320,13 @@ async function readKeyAndMark(): Promise<
         out.entry = entry.result as Entry | undefined
       }
       entry.onerror = (event) => {
-        // A value the browser cannot rebuild fails this request alone.
+        // A value the browser cannot rebuild fails this request alone; a lost
+        // connection (iOS) is a failed read, tried again.
         event.preventDefault()
-        out.unreadable = true
+        const kind = errorKind(entry.error)
+        if (kind === 'unknown' || kind === 'invalidstate')
+          out.failed = { at: 'read', error: entry.error }
+        else out.unreadable = true
       }
       const mark = store.get(MARK)
       mark.onsuccess = () => {
@@ -251,11 +334,11 @@ async function readKeyAndMark(): Promise<
       }
       mark.onerror = (event) => event.preventDefault()
       tx.oncomplete = () => resolve(out)
-      tx.onerror = () => resolve(out)
-      tx.onabort = () => resolve(out)
+      // The whole read failed: not a missing key.
+      tx.onabort = () => resolve({ failed: { at: 'read', error: tx.error } })
     })
-  } catch {
-    return { unreadable: true }
+  } catch (error) {
+    return { failed: { at: 'read', error } }
   } finally {
     conn.close()
   }
@@ -263,6 +346,8 @@ async function readKeyAndMark(): Promise<
 
 /** Delete the key and its note together, whatever state they are in. */
 async function forget(): Promise<void> {
+  // First: a signer in another tab that sees the emptied store must not see the note still set.
+  setWitness(false)
   try {
     await writeTogether((store) => {
       store.delete(ENTRY)
@@ -270,6 +355,31 @@ async function forget(): Promise<void> {
     })
   } catch {
     // No store means nothing to forget.
+  }
+}
+
+/**
+ * A second note that a key is kept here, outside the key's own store
+ * (PEEKS-6): on Miky's iPhone a plain value in this page's storage outlived a
+ * Safari restart while the key did not. When the store comes back new or empty
+ * and this note is still here, the store itself was dropped.
+ */
+const WITNESS = 'estiva.deviceKey.kept'
+
+function setWitness(kept: boolean): void {
+  try {
+    if (kept) localStorage.setItem(WITNESS, '1')
+    else localStorage.removeItem(WITNESS)
+  } catch {
+    // No storage: the reason is simply not told.
+  }
+}
+
+function witnessed(): boolean {
+  try {
+    return localStorage.getItem(WITNESS) === '1'
+  } catch {
+    return false
   }
 }
 

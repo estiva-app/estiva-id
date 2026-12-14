@@ -37,7 +37,12 @@ if (tapFrame) {
 } else if (window.parent !== window) {
   const signer = new SignerFrame({
     fetchLimits,
-    openKey: openSecret,
+    // A key that opens again ends the trouble: a later card carries no stale reason.
+    openKey: async () => {
+      const key = await openSecret()
+      if (key) lost = undefined
+      return key
+    },
     wipe,
     unlockUrl: (app) =>
       `${location.origin}/unlock?app=${encodeURIComponent(app)}${lost ? `&lost=${lost}` : ''}`,
