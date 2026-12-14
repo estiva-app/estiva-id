@@ -294,6 +294,49 @@ describe('POST /key-test/result', () => {
     })
   })
 
+  it('sends whether Estiva ID’s cookie note was there and whether writing it stuck, so a Safari quit tells refused from wiped', async () => {
+    await send({
+      step: 'app-check',
+      app: 'peek',
+      kept: { localStorage: false, indexedDb: false, cookie: false, cookieWrites: true },
+    })
+    const [event] = sentEvents()
+    expect(event.contexts.key_test.kept).toEqual({
+      localStorage: false,
+      indexedDb: false,
+      cookie: false,
+      cookieWrites: true,
+    })
+  })
+
+  it('sends how many minutes ago the cookie note was written, and drops a cookie value that is not a yes/no or a count', async () => {
+    await send({
+      step: 'app-check',
+      app: 'peek',
+      kept: { localStorage: false, indexedDb: false, cookie: true, cookieMinutesAgo: 42 },
+    })
+    await send({
+      step: 'app-check',
+      app: 'peek',
+      kept: {
+        localStorage: false,
+        indexedDb: false,
+        cookie: 'estiva_kt_peek=1734',
+        cookieWrites: 'yes',
+        cookieMinutesAgo: 'soon',
+      },
+    })
+    const [kept, dropped] = sentEvents()
+    expect(kept.contexts.key_test.kept).toEqual({
+      localStorage: false,
+      indexedDb: false,
+      cookie: true,
+      cookieMinutesAgo: 42,
+    })
+    expect(dropped.contexts.key_test.kept).toEqual({ localStorage: false, indexedDb: false })
+    expect(JSON.stringify(dropped)).not.toContain('estiva_kt')
+  })
+
   it('sends that a tap inside Ship stored its own copy where nothing was kept (Safari)', async () => {
     const response = await send({
       step: 'app-tap',
