@@ -36,6 +36,7 @@ export type KeyTrouble =
   | 'undecryptable'
   | 'gone-mark-kept'
   | 'gone-store'
+  | 'gone-cookie-kept'
   | `open-failed-${ErrorKind}`
   | `read-failed-${ErrorKind}`
 /** At most 12 letters: Peek reports a reason of up to 24 characters (`read-failed-` + this). */
@@ -250,6 +251,10 @@ export async function openSecret(): Promise<{ pubkey: string; secretKey: Uint8Ar
       // The whole store went or was emptied, while this page's plain storage kept its note.
       reportTrouble('gone-store')
       setWitness(false)
+    } else if (cookieWitnessed()) {
+      // All of this frame's storage went and only Estiva ID's cookie stayed: Safari's quit.
+      reportTrouble('gone-cookie-kept')
+      setWitness(false)
     }
     return undefined
   }
@@ -257,6 +262,8 @@ export async function openSecret(): Promise<{ pubkey: string; secretKey: Uint8Ar
     const secretKey = new Uint8Array(
       await crypto.subtle.decrypt({ name: 'AES-GCM', iv: buf(entry.iv) }, entry.seal, entry.sealed),
     )
+    // Safari keeps a page-written cookie 7 days: each open writes it again.
+    setCookieWitness(true)
     return { pubkey: entry.pubkey, secretKey }
   } catch {
     reportTrouble('undecryptable')
@@ -366,12 +373,64 @@ async function forget(): Promise<void> {
  */
 const WITNESS = 'estiva.deviceKey.kept'
 
+/**
+ * The same note as one of Estiva ID's cookies (PEEKS-6). Safari wipes a
+ * frame's storage when it quits, but counts cookies by site, so this one is
+ * expected to outlive the quit: Miky's iPhone answers whether it does before
+ * Estiva ID remembers a phone through a cookie (his call, 14 Dec, brief "Key
+ * after Safari quits"). It holds only "1", and only signer pages receive it.
+ * Safari keeps each app's frame storage apart while the cookie is the whole
+ * site's, so the note is named for the app whose page holds this frame, and
+ * written only inside one: a key opened on Estiva ID's own page is no app's.
+ */
+const COOKIE_WITNESS = 'estiva_key_kept_'
+const COOKIE_PATH = '/signer'
+/** Safari keeps a cookie a page writes for at most 7 days; it is written again on each keep and open. */
+const COOKIE_DAYS = 7
+
+/** The app whose page holds this frame, as a cookie-name word ("peek_estiva_app"); none on a page of its own. */
+function frameApp(): string | undefined {
+  try {
+    if (window.parent === window) return undefined
+    const origin =
+      location.ancestorOrigins?.[0] ?? (document.referrer ? new URL(document.referrer).origin : '')
+    if (!origin) return undefined
+    return new URL(origin).hostname.toLowerCase().replace(/[^a-z0-9]/g, '_')
+  } catch {
+    return undefined
+  }
+}
+
 function setWitness(kept: boolean): void {
   try {
     if (kept) localStorage.setItem(WITNESS, '1')
     else localStorage.removeItem(WITNESS)
   } catch {
     // No storage: the reason is simply not told.
+  }
+  setCookieWitness(kept)
+}
+
+function setCookieWitness(kept: boolean): void {
+  const app = frameApp()
+  if (!app) return
+  try {
+    const secure = location.protocol === 'https:' ? '; Secure' : ''
+    document.cookie = kept
+      ? `${COOKIE_WITNESS}${app}=1; Path=${COOKIE_PATH}; Max-Age=${COOKIE_DAYS * 86_400}; SameSite=Lax${secure}`
+      : `${COOKIE_WITNESS}${app}=; Path=${COOKIE_PATH}; Max-Age=0; SameSite=Lax${secure}`
+  } catch {
+    // No cookies here: the reason is simply not told.
+  }
+}
+
+function cookieWitnessed(): boolean {
+  const app = frameApp()
+  if (!app) return false
+  try {
+    return document.cookie.split('; ').includes(`${COOKIE_WITNESS}${app}=1`)
+  } catch {
+    return false
   }
 }
 

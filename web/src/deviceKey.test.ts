@@ -81,3 +81,75 @@ describe('the key kept on this browser, when its store will not open', () => {
     expect(troubles).toEqual(['open-failed-unknown'])
   })
 })
+
+describe('the key kept on this browser, after Safari quits', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    onKeyTrouble(() => {})
+  })
+
+  /** A store that opens and holds nothing: Safari's frame storage after a quit. */
+  function emptyStore() {
+    const request: { result?: unknown; onsuccess?: () => void } = {}
+    const read = () => {
+      const r: { result?: unknown; onsuccess?: () => void } = {}
+      queueMicrotask(() => r.onsuccess?.())
+      return r
+    }
+    const conn = {
+      transaction: () => {
+        const tx: { objectStore: () => unknown; oncomplete?: () => void } = {
+          objectStore: () => ({ get: read }),
+        }
+        // After the reads' answers: a transaction completes once its requests have.
+        queueMicrotask(() => queueMicrotask(() => tx.oncomplete?.()))
+        return tx
+      },
+      close: () => {},
+    }
+    queueMicrotask(() => {
+      request.result = conn
+      request.onsuccess?.()
+    })
+    return request
+  }
+
+  /** The signer framed by `app`'s page, with Estiva ID's cookies as a browser keeps them. */
+  function framedIn(app: string, cookies: Record<string, string>) {
+    vi.stubGlobal('window', { parent: {} })
+    vi.stubGlobal('location', { protocol: 'https:', ancestorOrigins: [app] })
+    vi.stubGlobal('document', {
+      referrer: app,
+      get cookie() {
+        return Object.entries(cookies)
+          .map(([k, v]) => `${k}=${v}`)
+          .join('; ')
+      },
+      set cookie(line: string) {
+        const [pair, ...attrs] = line.split('; ')
+        const [name, value] = (pair ?? '').split('=') as [string, string]
+        if (attrs.includes('Max-Age=0')) delete cookies[name]
+        else cookies[name] = value
+      },
+    })
+    vi.stubGlobal('indexedDB', { open: emptyStore })
+  }
+
+  it('tells Peek that only Estiva ID’s cookie outlived the quit, once, so the key was wiped with the frame’s storage', async () => {
+    // The cookie Estiva ID wrote when the key was kept in Peek's frame, read back after the quit.
+    framedIn('https://peek.estiva.app', { other: 'x', estiva_key_kept_peek_estiva_app: '1' })
+    const troubles: string[] = []
+    onKeyTrouble((what) => troubles.push(what))
+    expect(await openSecret()).toBeUndefined()
+    expect(await openSecret()).toBeUndefined()
+    expect(troubles).toEqual(['gone-cookie-kept'])
+  })
+
+  it('says nothing in Ship, where no key was kept, though Peek’s note is in the same cookies', async () => {
+    framedIn('https://ship.estiva.app', { estiva_key_kept_peek_estiva_app: '1' })
+    const troubles: string[] = []
+    onKeyTrouble((what) => troubles.push(what))
+    expect(await openSecret()).toBeUndefined()
+    expect(troubles).toEqual([])
+  })
+})
