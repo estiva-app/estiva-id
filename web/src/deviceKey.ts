@@ -119,10 +119,10 @@ const fromB64u = (text: string) => {
   return Uint8Array.from(atob(b64 + '='.repeat((4 - (b64.length % 4)) % 4)), (c) => c.charCodeAt(0))
 }
 
-async function lockKeyFrom(secret: Uint8Array): Promise<CryptoKey> {
+async function lockKeyFrom(secret: Uint8Array, info = INFO): Promise<CryptoKey> {
   const material = await crypto.subtle.importKey('raw', buf(secret), 'HKDF', false, ['deriveKey'])
   return crypto.subtle.deriveKey(
-    { name: 'HKDF', hash: 'SHA-256', salt: SALT, info: INFO },
+    { name: 'HKDF', hash: 'SHA-256', salt: SALT, info },
     material,
     { name: 'AES-GCM', length: 256 },
     false,
@@ -241,6 +241,12 @@ export async function openSecret(): Promise<{ pubkey: string; secretKey: Uint8Ar
   }
   const { entry } = found
   if (!entry) {
+    // Safari's quit wiped this frame's storage: the phone's half and Estiva ID's copy bring the key back.
+    const recalled = await recall()
+    if (recalled) {
+      const pubkey = await keep(recalled).catch(() => pubkeyOf(recalled))
+      return { pubkey, secretKey: recalled }
+    }
     if (found.mark) {
       reportTrouble('gone-mark-kept')
       // Said once: both notes go, so the next read finds nothing to say.
@@ -257,6 +263,7 @@ export async function openSecret(): Promise<{ pubkey: string; secretKey: Uint8Ar
     const secretKey = new Uint8Array(
       await crypto.subtle.decrypt({ name: 'AES-GCM', iv: buf(entry.iv) }, entry.seal, entry.sealed),
     )
+    rememberOnce(secretKey)
     return { pubkey: entry.pubkey, secretKey }
   } catch {
     reportTrouble('undecryptable')
@@ -348,6 +355,7 @@ async function readOnce(): Promise<KeyRead> {
 async function forget(): Promise<void> {
   // First: a signer in another tab that sees the emptied store must not see the note still set.
   setWitness(false)
+  forgetHalf()
   try {
     await writeTogether((store) => {
       store.delete(ENTRY)
@@ -405,6 +413,137 @@ async function writeTogether(ops: (store: IDBObjectStore) => void): Promise<void
  * request it held as "locked" as soon as the Continue card opens the key.
  */
 const CHANNEL = 'estiva-device-key'
+
+// --- Remembered by this phone (PEEKS-6) -----------------------------------------
+//
+// Safari, and every browser on iPhone, wipes this frame's storage inside an
+// app's page when it quits, while Estiva ID's cookies outlive the quit. So the
+// signer keeps a random half in a cookie, and Estiva ID keeps the key locked to
+// it, which it cannot open: the half rides the signer page's request and is
+// dropped there on arrival (src/http/middleware/device-half.ts). After a quit
+// the two together bring the key back, and nothing asks for a tap. A week
+// without use, cleared history or a sign-out loses a half, and a tap is asked.
+//
+// why: https://github.com/estiva-app/estiva-docs/blob/main/decisions/a-persons-key-lives-only-on-their-devices-and-a-lost-key-is-replaced-not-restored.md
+
+/** The cookie's name; the server drops it from every request under the same one. */
+const HALF = 'estiva_half'
+const HALF_PATH = '/signer'
+/** Safari keeps a cookie a page writes for at most 7 days: each open writes it again. */
+const HALF_DAYS = 7
+const HALF_INFO = new Uint8Array(utf8ToBytes('estiva device half'))
+const COPY_ID = /^[0-9a-f]{32}$/
+
+/** Binds a copy to the key it holds and to its id, so it cannot be moved. */
+const copyAad = (pubkey: string, id: string) =>
+  buf(utf8ToBytes(`estiva device copy v1:${pubkey}:${id}`))
+
+/** In an app's page, on a browser that wipes the frame's storage when it quits (WebKit). */
+function wipesOnQuit(): boolean {
+  try {
+    if (window.parent === window) return false
+    const agent = navigator.userAgent
+    return /AppleWebKit\//.test(agent) && !/(Chrome|Chromium|Edg|OPR|Firefox)\//.test(agent)
+  } catch {
+    return false
+  }
+}
+
+function readHalf(): { id: string; half: Uint8Array; value: string } | undefined {
+  try {
+    const pair = document.cookie.split('; ').find((p) => p.startsWith(`${HALF}=`))
+    const value = pair?.slice(HALF.length + 1) ?? ''
+    const [id, half] = value.split('.')
+    if (!id || !half || !COPY_ID.test(id)) return undefined
+    return { id, half: fromB64u(half), value }
+  } catch {
+    return undefined
+  }
+}
+
+function writeHalf(value: string | undefined): void {
+  try {
+    const secure = location.protocol === 'https:' ? '; Secure' : ''
+    document.cookie = value
+      ? `${HALF}=${value}; Path=${HALF_PATH}; Max-Age=${HALF_DAYS * 86_400}; SameSite=Lax${secure}`
+      : `${HALF}=; Path=${HALF_PATH}; Max-Age=0; SameSite=Lax${secure}`
+  } catch {
+    // No cookies here: the key is kept as before, and a quit asks for a tap.
+  }
+}
+
+const copyUrl = (id: string) => `/signer/copies/${id}`
+
+let remembered = false
+
+/** Once per page: write the half again so its week starts over, or make one where there is none. */
+function rememberOnce(secretKey: Uint8Array): void {
+  if (remembered || !wipesOnQuit()) return
+  remembered = true
+  const kept = readHalf()
+  if (kept) writeHalf(kept.value)
+  else void remember(secretKey).catch(() => undefined)
+}
+
+async function remember(secretKey: Uint8Array): Promise<void> {
+  const id = bytesToHex(crypto.getRandomValues(new Uint8Array(16)))
+  const half = crypto.getRandomValues(new Uint8Array(32))
+  const iv = crypto.getRandomValues(new Uint8Array(12))
+  const pubkey = pubkeyOf(secretKey)
+  const sealed = await crypto.subtle.encrypt(
+    { name: 'AES-GCM', iv, additionalData: copyAad(pubkey, id) },
+    await lockKeyFrom(half, HALF_INFO),
+    buf(secretKey),
+  )
+  const response = await fetch(copyUrl(id), {
+    method: 'PUT',
+    credentials: 'same-origin',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ pubkey, iv: b64u(iv), ciphertext: b64u(new Uint8Array(sealed)) }),
+  })
+  // The half is kept only once Estiva ID holds what it opens.
+  if (response.ok) writeHalf(`${id}.${b64u(half)}`)
+}
+
+/** The key, from the phone's half and Estiva ID's copy; undefined when either is gone. */
+async function recall(): Promise<Uint8Array | undefined> {
+  if (!wipesOnQuit()) return undefined
+  const kept = readHalf()
+  if (!kept) return undefined
+  try {
+    const response = await fetch(copyUrl(kept.id), { credentials: 'same-origin' })
+    if (!response.ok) {
+      // Gone with a sign-out or a new key: this half opens nothing now. A network error keeps it.
+      if (response.status === 404 || response.status === 401) writeHalf(undefined)
+      return undefined
+    }
+    const copy = (await response.json()) as LockedCopy
+    const secretKey = new Uint8Array(
+      await crypto.subtle.decrypt(
+        { name: 'AES-GCM', iv: fromB64u(copy.iv), additionalData: copyAad(copy.pubkey, kept.id) },
+        await lockKeyFrom(kept.half, HALF_INFO),
+        fromB64u(copy.ciphertext),
+      ),
+    )
+    if (pubkeyOf(secretKey) !== copy.pubkey) return undefined
+    remembered = true
+    writeHalf(kept.value)
+    return secretKey
+  } catch {
+    return undefined
+  }
+}
+
+/** Sign-out: both halves go (Estiva ID also deletes the copy with the sign-in). */
+function forgetHalf(): void {
+  const kept = readHalf()
+  if (!kept) return
+  writeHalf(undefined)
+  remembered = false
+  void fetch(copyUrl(kept.id), { method: 'DELETE', credentials: 'same-origin' }).catch(
+    () => undefined,
+  )
+}
 
 export function announce(): void {
   try {
