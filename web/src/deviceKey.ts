@@ -35,15 +35,17 @@ export type KeyTrouble =
   | 'unreadable'
   | 'undecryptable'
   | 'gone-mark-kept'
-  | 'gone-store-new'
-  | 'gone-store-empty'
+  | 'gone-store'
   | `open-failed-${ErrorKind}`
   | `read-failed-${ErrorKind}`
+/** At most 12 letters: Peek reports a reason of up to 24 characters (`read-failed-` + this). */
 type ErrorKind =
   | 'unknown'
   | 'invalidstate'
   | 'abort'
   | 'notfound'
+  | 'notreadable'
+  | 'timeout'
   | 'dataclone'
   | 'quota'
   | 'version'
@@ -57,6 +59,9 @@ function errorKind(error: unknown): ErrorKind {
     InvalidStateError: 'invalidstate',
     AbortError: 'abort',
     NotFoundError: 'notfound',
+    NotReadableError: 'notreadable',
+    TimeoutError: 'timeout',
+    TransactionInactiveError: 'invalidstate',
     DataCloneError: 'dataclone',
     QuotaExceededError: 'quota',
     VersionError: 'version',
@@ -174,19 +179,10 @@ interface Entry {
 }
 
 function db(): Promise<IDBDatabase> {
-  return openStore().then(({ conn }) => conn)
-}
-
-/** The store, and whether this open created it (it did not exist on this browser a moment ago). */
-function openStore(): Promise<{ conn: IDBDatabase; created: boolean }> {
   return new Promise((resolve, reject) => {
-    let created = false
     const request = indexedDB.open(DB, 1)
-    request.onupgradeneeded = () => {
-      created = true
-      request.result.createObjectStore(STORE)
-    }
-    request.onsuccess = () => resolve({ conn: request.result, created })
+    request.onupgradeneeded = () => request.result.createObjectStore(STORE)
+    request.onsuccess = () => resolve(request.result)
     request.onerror = () => reject(request.error)
   })
 }
@@ -247,11 +243,12 @@ export async function openSecret(): Promise<{ pubkey: string; secretKey: Uint8Ar
   if (!entry) {
     if (found.mark) {
       reportTrouble('gone-mark-kept')
-      // Said once: the note goes, so the next read finds nothing to say.
+      // Said once: both notes go, so the next read finds nothing to say.
+      setWitness(false)
       await run('readwrite', (store) => store.delete(MARK)).catch(() => undefined)
     } else if (witnessed()) {
-      // The whole store went (new) or was emptied, while this page's plain storage kept its note.
-      reportTrouble(found.created ? 'gone-store-new' : 'gone-store-empty')
+      // The whole store went or was emptied, while this page's plain storage kept its note.
+      reportTrouble('gone-store')
       setWitness(false)
     }
     return undefined
@@ -271,8 +268,6 @@ interface KeyRead {
   entry?: Entry
   mark?: unknown
   unreadable?: boolean
-  /** The store did not exist before this read. */
-  created?: boolean
   /** The store could not be opened or read: never the same as "no key". */
   failed?: { at: 'open' | 'read'; error: unknown }
 }
@@ -285,23 +280,39 @@ const RETRY_READ_MS = 300
  * seen whole or not at all. A failed open or read is tried once more.
  */
 async function readKeyAndMark(): Promise<KeyRead> {
-  const first = await readOnce()
+  const first = await readInTime()
   if (!first.failed) return first
   await new Promise((resolve) => setTimeout(resolve, RETRY_READ_MS))
-  return readOnce()
+  return readInTime()
+}
+
+/** WebKit's open can hang, answering neither way: the signer must still answer the app. */
+const READ_WITHIN_MS = 3_000
+
+function readInTime(): Promise<KeyRead> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(
+      () =>
+        resolve({ failed: { at: 'open', error: new DOMException('no answer', 'TimeoutError') } }),
+      READ_WITHIN_MS,
+    )
+    void readOnce().then((read) => {
+      clearTimeout(timer)
+      resolve(read)
+    })
+  })
 }
 
 async function readOnce(): Promise<KeyRead> {
-  let opened: { conn: IDBDatabase; created: boolean }
+  let conn: IDBDatabase
   try {
-    opened = await openStore()
+    conn = await db()
   } catch (error) {
     return { failed: { at: 'open', error } }
   }
-  const { conn, created } = opened
   try {
     return await new Promise<KeyRead>((resolve) => {
-      const out: KeyRead = { created }
+      const out: KeyRead = {}
       const tx = conn.transaction(STORE, 'readonly')
       const store = tx.objectStore(STORE)
       const entry = store.get(ENTRY)
@@ -309,9 +320,13 @@ async function readOnce(): Promise<KeyRead> {
         out.entry = entry.result as Entry | undefined
       }
       entry.onerror = (event) => {
-        // A value the browser cannot rebuild fails this request alone.
+        // A value the browser cannot rebuild fails this request alone; a lost
+        // connection (iOS) is a failed read, tried again.
         event.preventDefault()
-        out.unreadable = true
+        const kind = errorKind(entry.error)
+        if (kind === 'unknown' || kind === 'invalidstate')
+          out.failed = { at: 'read', error: entry.error }
+        else out.unreadable = true
       }
       const mark = store.get(MARK)
       mark.onsuccess = () => {
@@ -331,6 +346,8 @@ async function readOnce(): Promise<KeyRead> {
 
 /** Delete the key and its note together, whatever state they are in. */
 async function forget(): Promise<void> {
+  // First: a signer in another tab that sees the emptied store must not see the note still set.
+  setWitness(false)
   try {
     await writeTogether((store) => {
       store.delete(ENTRY)
@@ -339,7 +356,6 @@ async function forget(): Promise<void> {
   } catch {
     // No store means nothing to forget.
   }
-  setWitness(false)
 }
 
 /**

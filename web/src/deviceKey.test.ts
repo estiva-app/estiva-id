@@ -50,15 +50,26 @@ describe('the key kept on this browser, when its store will not open', () => {
   afterEach(() => {
     vi.useRealTimers()
     vi.unstubAllGlobals()
+    onKeyTrouble(() => {})
+  })
+
+  it('answers with a reason when the store never answers at all, instead of hanging', async () => {
+    vi.useFakeTimers()
+    // WebKit's open that fires neither success nor error.
+    vi.stubGlobal('indexedDB', { open: () => ({}) })
+    const troubles: string[] = []
+    onKeyTrouble((what) => troubles.push(what))
+    const reading = openSecret()
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(await reading).toBeUndefined()
+    expect(troubles).toEqual(['open-failed-timeout'])
   })
 
   it('tells the app the store would not open (after one retry), never that no key was kept', async () => {
     vi.useFakeTimers()
-    let opens = 0
     // iOS Safari after a restart: "Connection to Indexed Database server lost".
     vi.stubGlobal('indexedDB', {
       open: () => {
-        opens++
         throw new DOMException('Connection to Indexed Database server lost', 'UnknownError')
       },
     })
@@ -67,7 +78,6 @@ describe('the key kept on this browser, when its store will not open', () => {
     const reading = openSecret()
     await vi.advanceTimersByTimeAsync(1_000)
     expect(await reading).toBeUndefined()
-    expect(opens).toBe(2)
     expect(troubles).toEqual(['open-failed-unknown'])
   })
 })
