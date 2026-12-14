@@ -159,10 +159,13 @@ function cookieName(): string | undefined {
   return parent ? `estiva_kt_${new URL(parent).hostname.replace(/[^a-z0-9]/g, '_')}` : undefined
 }
 
-function cookieKept(): boolean {
+/** When the note was written, or undefined when it is not here. */
+function cookieWrittenAt(): number | undefined {
   const name = cookieName()
-  if (!name) return false
-  return document.cookie.split('; ').some((pair) => pair.startsWith(`${name}=`))
+  if (!name) return undefined
+  const pair = document.cookie.split('; ').find((p) => p.startsWith(`${name}=`))
+  const at = pair ? Number(pair.slice(name.length + 1)) : Number.NaN
+  return Number.isFinite(at) ? at : undefined
 }
 
 function writeCookie(): void {
@@ -206,16 +209,25 @@ async function check(app: string, offerTap: boolean): Promise<void> {
   const savedAt = fromIdb?.savedAt ?? fromLs?.savedAt
   const daysAgo = savedAt ? Math.floor((Date.now() - savedAt) / 86_400_000) : undefined
   const own = (fromIdb ?? fromLs)?.own === true
-  const cookie = cookieKept()
-  if (!cookie) writeCookie()
+  // Said only where the frame knows which app framed it: no app, no note.
+  const cookieAt = cookieWrittenAt()
+  if (cookieName() && cookieAt === undefined) writeCookie()
+  const cookieNote = !cookieName()
+    ? {}
+    : cookieAt !== undefined
+      ? // Its age tells a reload (minutes) from a return after quitting Safari.
+        {
+          cookie: true,
+          cookieMinutesAgo: Math.max(0, Math.floor((Date.now() - cookieAt) / 60_000)),
+        }
+      : // Written just now: whether Safari let this frame keep it at all.
+        { cookie: false, cookieWrites: cookieWrittenAt() !== undefined }
   const kept = {
     localStorage: fromLs !== undefined,
     indexedDb: fromIdb !== undefined,
     daysAgo,
     ...(own ? { own } : {}),
-    cookie,
-    // Written just now: whether Safari let this frame keep it at all.
-    ...(cookie ? {} : { cookieWrites: cookieKept() }),
+    ...cookieNote,
   }
   const here = kept.indexedDb || kept.localStorage
   // Peek always asks for the tap. Ship and Leaf ask only where nothing was

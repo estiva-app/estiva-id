@@ -62,6 +62,8 @@ export interface Kept {
   cookie?: boolean
   /** The note was not there, was written just now, and could be read back. */
   cookieWrites?: boolean
+  /** How long ago the note was written, when it was there: a reload is minutes, a quit can be hours. */
+  cookieMinutesAgo?: number
 }
 
 export type KeyTestResult =
@@ -126,6 +128,14 @@ function kept(v: unknown): Kept | undefined {
   const own = bool(v.own)
   const cookie = bool(v.cookie)
   const cookieWrites = bool(v.cookieWrites)
+  const minutes = v.cookieMinutesAgo
+  const cookieMinutesAgo =
+    typeof minutes === 'number' &&
+    Number.isInteger(minutes) &&
+    minutes >= 0 &&
+    minutes <= MAX_DAYS * 24 * 60
+      ? minutes
+      : undefined
   return {
     localStorage,
     indexedDb,
@@ -133,6 +143,7 @@ function kept(v: unknown): Kept | undefined {
     ...(own !== undefined ? { own } : {}),
     ...(cookie !== undefined ? { cookie } : {}),
     ...(cookieWrites !== undefined ? { cookieWrites } : {}),
+    ...(cookieMinutesAgo !== undefined ? { cookieMinutesAgo } : {}),
   }
 }
 
