@@ -36,6 +36,7 @@ export type KeyTrouble =
   | 'undecryptable'
   | 'gone-mark-kept'
   | 'gone-store'
+  | 'gone-cookie-kept'
   | `open-failed-${ErrorKind}`
   | `read-failed-${ErrorKind}`
 /** At most 12 letters: Peek reports a reason of up to 24 characters (`read-failed-` + this). */
@@ -250,6 +251,10 @@ export async function openSecret(): Promise<{ pubkey: string; secretKey: Uint8Ar
       // The whole store went or was emptied, while this page's plain storage kept its note.
       reportTrouble('gone-store')
       setWitness(false)
+    } else if (cookieWitnessed()) {
+      // All of this frame's storage went and only Estiva ID's cookie stayed: Safari's quit.
+      reportTrouble('gone-cookie-kept')
+      setWitness(false)
     }
     return undefined
   }
@@ -366,12 +371,40 @@ async function forget(): Promise<void> {
  */
 const WITNESS = 'estiva.deviceKey.kept'
 
+/**
+ * The same note as one of Estiva ID's cookies (PEEKS-6). Safari wipes a
+ * frame's storage when it quits, but counts cookies by site, so this one is
+ * expected to outlive the quit: Miky's iPhone answers whether it does before
+ * Estiva ID remembers a phone through a cookie (his call, 14 Dec, brief "Key
+ * after Safari quits"). It holds only "1", and only signer pages receive it.
+ */
+const COOKIE_WITNESS = 'estiva_key_kept'
+const COOKIE_PATH = '/signer'
+/** Safari keeps a cookie a page writes for at most 7 days; it is written again on each keep. */
+const COOKIE_DAYS = 7
+
 function setWitness(kept: boolean): void {
   try {
     if (kept) localStorage.setItem(WITNESS, '1')
     else localStorage.removeItem(WITNESS)
   } catch {
     // No storage: the reason is simply not told.
+  }
+  try {
+    const secure = location.protocol === 'https:' ? '; Secure' : ''
+    document.cookie = kept
+      ? `${COOKIE_WITNESS}=1; Path=${COOKIE_PATH}; Max-Age=${COOKIE_DAYS * 86_400}; SameSite=Lax${secure}`
+      : `${COOKIE_WITNESS}=; Path=${COOKIE_PATH}; Max-Age=0; SameSite=Lax${secure}`
+  } catch {
+    // No cookies here: the reason is simply not told.
+  }
+}
+
+function cookieWitnessed(): boolean {
+  try {
+    return document.cookie.split('; ').includes(`${COOKIE_WITNESS}=1`)
+  } catch {
+    return false
   }
 }
 

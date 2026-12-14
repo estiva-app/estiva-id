@@ -81,3 +81,54 @@ describe('the key kept on this browser, when its store will not open', () => {
     expect(troubles).toEqual(['open-failed-unknown'])
   })
 })
+
+describe('the key kept on this browser, after Safari quits', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    onKeyTrouble(() => {})
+  })
+
+  /** A store that opens and holds nothing: Safari's frame storage after a quit. */
+  function emptyStore() {
+    const request: { result?: unknown; onsuccess?: () => void } = {}
+    const read = () => {
+      const r: { result?: unknown; onsuccess?: () => void } = {}
+      queueMicrotask(() => r.onsuccess?.())
+      return r
+    }
+    const conn = {
+      transaction: () => {
+        const tx: { objectStore: () => unknown; oncomplete?: () => void } = {
+          objectStore: () => ({ get: read }),
+        }
+        setTimeout(() => tx.oncomplete?.(), 0)
+        return tx
+      },
+      close: () => {},
+    }
+    queueMicrotask(() => {
+      request.result = conn
+      request.onsuccess?.()
+    })
+    return request
+  }
+
+  it('tells the app that only Estiva ID’s cookie outlived the quit, so the key was wiped with the frame’s storage', async () => {
+    vi.stubGlobal('indexedDB', { open: emptyStore })
+    // The cookie Estiva ID wrote when the key was kept, read back after the quit.
+    vi.stubGlobal('document', { cookie: 'other=x; estiva_key_kept=1' })
+    const troubles: string[] = []
+    onKeyTrouble((what) => troubles.push(what))
+    expect(await openSecret()).toBeUndefined()
+    expect(troubles).toEqual(['gone-cookie-kept'])
+  })
+
+  it('says nothing on a browser that never kept a key', async () => {
+    vi.stubGlobal('indexedDB', { open: emptyStore })
+    vi.stubGlobal('document', { cookie: 'other=x' })
+    const troubles: string[] = []
+    onKeyTrouble((what) => troubles.push(what))
+    expect(await openSecret()).toBeUndefined()
+    expect(troubles).toEqual([])
+  })
+})
