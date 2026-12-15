@@ -156,7 +156,7 @@ describe('POST /key-test/result', () => {
     expect(response.status).toBe(202)
     expect(sentEvents()).toHaveLength(1)
     const sent = sentEvents()[0].contexts.key_test
-    expect(sent.passkey.storedIn).toBe('Microsoft Password Manager')
+    expect(sent.passkey.storedIn).toBe('Microsoft (Edge)')
     expect(sent.testPasskey).toMatchObject({
       aaguid: '6028b017-b1d4-4c02-b4b3-afcdafc96bb2',
       storedIn: 'Windows Hello',

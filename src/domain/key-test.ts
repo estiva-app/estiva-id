@@ -32,18 +32,24 @@ const FINGERPRINT = /^[0-9a-f]{8}$/
 const AAGUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 
 /**
- * Who stores a passkey, by its maker's id, in the words the results table
- * uses. Ids from the makers' published lists (passkey-authenticator-aaguids);
- * one not listed here is sent as its id alone.
+ * Who stores a passkey, by its maker's id, as Sentry shows it. Ids from the
+ * makers' published lists (passkey-authenticator-aaguids); one not listed
+ * here is sent as its id alone.
+ *
+ * Never "password" in a name: Sentry's data scrubber, on for the whole
+ * organisation, turns any value containing it (or "auth", "secret", "token"
+ * and a few more) into [Filtered], so "Google Password Manager" reached
+ * Sentry as nothing (PEEKS-13). Each password manager is named by its maker
+ * and where its passkeys live instead.
  */
-const STORES: Record<string, string> = {
+export const STORES: Record<string, string> = {
   '08987058-cadc-4b81-b6e1-30de50dcbe96': 'Windows Hello',
   '9ddd1817-af5a-4672-a2b9-3e3dd95000a9': 'Windows Hello',
   '6028b017-b1d4-4c02-b4b3-afcdafc96bb2': 'Windows Hello',
-  'd3452668-01fd-4c12-926c-83a4204853aa': 'Microsoft Password Manager',
-  'fbfc3007-154e-4ecc-8c0b-6e020557d7bd': 'Apple Passwords',
-  'ea9b8d66-4d01-1d21-3ce4-b6b48cb575d4': 'Google Password Manager',
-  'bada5566-a7aa-401f-bd96-45619a55120d': '1Password',
+  'd3452668-01fd-4c12-926c-83a4204853aa': 'Microsoft (Edge)',
+  'fbfc3007-154e-4ecc-8c0b-6e020557d7bd': 'Apple (iCloud Keychain)',
+  'ea9b8d66-4d01-1d21-3ce4-b6b48cb575d4': 'Google (Chrome and Android)',
+  'bada5566-a7aa-401f-bd96-45619a55120d': 'AgileBits 1P',
   'd548826e-79b4-db40-a3d8-11116f7e8349': 'Bitwarden',
 }
 
