@@ -304,6 +304,64 @@ describe('POST /timing', () => {
     expect(sentCalls()[0]?.body).not.toContain('plantedtitle')
   })
 
+  it('sends the slowest relay request — its wait, kind, whether it waited for the connection, and the kinds it asked, sorted once each — on the open’s span', async () => {
+    await send(personToken, {
+      ...timing(),
+      how: 'in-app',
+      waitMs: 4300,
+      slowestRelayMs: 3600,
+      slowestRelayLane: 'live',
+      slowestRelayBeforeLive: true,
+      slowestRelayKinds: [30851, 9, 9, 1059],
+    })
+    expect(sentEvent().contexts.trace.data).toEqual({
+      'slowest_relay.ms': 3600,
+      'slowest_relay.lane': 'live',
+      'slowest_relay.before_live': true,
+      'slowest_relay.kinds': '9,1059,30851',
+    })
+  })
+
+  it('sends nothing of the slowest relay request when its wait is not a whole number within the open', async () => {
+    for (const ms of [4301, -1, 12.5, 'plantedtitle'])
+      for (const how of ['new-tab', 'in-app']) {
+        sentry.mockClear()
+        await send(personToken, {
+          ...timing(),
+          how,
+          waitMs: 4300,
+          slowestRelayMs: ms,
+          slowestRelayLane: 'web',
+          slowestRelayKinds: [9],
+        })
+        expect(sentEvent().contexts.trace.data).toBeUndefined()
+        expect(sentCalls()[0]?.body).not.toContain('plantedtitle')
+      }
+  })
+
+  it('keeps the slowest wait but drops a kind of request, a connection flag or a list of kinds that is not one of ours, so no id, person or team rides along', async () => {
+    for (const bad of [
+      {
+        slowestRelayLane: 'plantedtitle',
+        slowestRelayBeforeLive: 'yes',
+        slowestRelayKinds: [9, 'plantedaddress'],
+      },
+      { slowestRelayKinds: [9, { '#h': ['plantedaddress'] }] },
+      { slowestRelayKinds: [9, 70000] },
+      { slowestRelayKinds: [9, 9.5] },
+      { slowestRelayKinds: Array.from({ length: 13 }, (_, i) => i) },
+      { slowestRelayKinds: 'f'.repeat(64) },
+      { slowestRelayKinds: [] },
+    ]) {
+      sentry.mockClear()
+      await send(personToken, { ...timing(), waitMs: 4300, slowestRelayMs: 3600, ...bad })
+      expect(sentEvent().contexts.trace.data).toEqual({ 'slowest_relay.ms': 3600 })
+      const envelope = sentCalls()[0]?.body ?? ''
+      for (const planted of ['plantedtitle', 'plantedaddress', 'f'.repeat(64)])
+        expect(envelope).not.toContain(planted)
+    }
+  })
+
   it('sends no picture number when the browser sent none', async () => {
     await send(personToken, timing())
     expect(sentEvent().measurements).toBeUndefined()

@@ -73,6 +73,24 @@ type AskField = keyof typeof ASK_FIELDS
 /** More requests than any open makes: a count past it is not one of ours. */
 export const MAX_ASKS = 100_000
 
+/**
+ * The open's slowest relay request: how long it waited, what kind of request it was, whether it was asked before
+ * the live connection was open, and the kinds of event it asked for — numbers only, never ids, people, teams or text.
+ * why: https://github.com/estiva-app/estiva-docs/blob/main/decisions/a-page-open-timing-also-carries-its-slowest-relay-request.md
+ */
+export type RelayLane = 'web' | 'live' | 'catch-up' | 'info'
+const LANES: ReadonlySet<string> = new Set<RelayLane>(['web', 'live', 'catch-up', 'info'])
+/** At most this many kinds are sent for the slowest request; a longer list is not one of ours. */
+export const MAX_SLOWEST_KINDS = 12
+const MAX_KIND = 65_535
+
+export interface SlowestRelay {
+  ms: number
+  lane?: RelayLane
+  beforeLive?: boolean
+  kinds?: number[]
+}
+
 export interface PageTiming {
   app: string
   release: string
@@ -100,6 +118,8 @@ export interface PageTiming {
   relayAsks?: number
   /** A page load in an app that keeps a copy: whether it held anything before the open. */
   kept?: boolean
+  /** The open's slowest relay request, when the browser sent its wait. */
+  slowestRelay?: SlowestRelay
   browser: Software
   pubkey: string
   account: AccountKind
@@ -156,12 +176,14 @@ export function rebuildTiming(
   }
   // Whether anything was kept belongs to a page load: a move inside the app keeps what the page already has.
   const kept = how !== 'in-app' && typeof input.kept === 'boolean' ? { kept: input.kept } : {}
+  const slowest = readSlowestRelay(input, waitMs)
   return {
     ...picture,
     ...steps,
     ...spent,
     ...asks,
     ...kept,
+    ...(slowest ? { slowestRelay: slowest } : {}),
     app: known.app,
     release:
       typeof input.release === 'string' && RELEASE.test(input.release) ? input.release : 'unknown',
@@ -173,6 +195,37 @@ export function rebuildTiming(
     pubkey: known.pubkey,
     account: known.account,
   }
+}
+
+/**
+ * The slowest relay request, built from the list: its wait a whole number within the open's, or nothing at all;
+ * then each of the rest only when it is one of ours. Kinds are whole numbers of a Nostr kind's range, sorted and
+ * each once; one that is not drops the whole list, so nothing the browser slipped in among them is passed on.
+ */
+function readSlowestRelay(
+  input: Record<string, unknown>,
+  waitMs: number,
+): SlowestRelay | undefined {
+  const {
+    slowestRelayMs: ms,
+    slowestRelayLane: lane,
+    slowestRelayBeforeLive: beforeLive,
+    slowestRelayKinds: kinds,
+  } = input
+  if (typeof ms !== 'number' || !Number.isInteger(ms) || ms < 0 || ms > waitMs) return undefined
+  const out: SlowestRelay = { ms }
+  if (typeof lane === 'string' && LANES.has(lane)) out.lane = lane as RelayLane
+  if (typeof beforeLive === 'boolean') out.beforeLive = beforeLive
+  if (
+    Array.isArray(kinds) &&
+    kinds.length > 0 &&
+    kinds.length <= MAX_SLOWEST_KINDS &&
+    kinds.every(
+      (k): k is number => typeof k === 'number' && Number.isInteger(k) && k >= 0 && k <= MAX_KIND,
+    )
+  )
+    out.kinds = [...new Set(kinds)].sort((a, b) => a - b)
+  return out
 }
 
 /**
@@ -263,13 +316,21 @@ function measurementsOf(timing: PageTiming) {
  * `spent.work` and the rest, the same way it reads a measurement.
  */
 function spentOf(timing: PageTiming) {
-  const data: Record<string, number> = {}
+  const data: Record<string, number | string | boolean> = {}
   for (const [field, name] of Object.entries({ ...SPENT_FIELDS, ...ASK_FIELDS }) as [
     SpentField | AskField,
     string,
   ][]) {
     const value = timing[field]
     if (value !== undefined) data[name] = value
+  }
+  // The slowest relay request goes on the same span: its wait a number, the rest words Sentry can group by.
+  const slowest = timing.slowestRelay
+  if (slowest) {
+    data['slowest_relay.ms'] = slowest.ms
+    if (slowest.lane) data['slowest_relay.lane'] = slowest.lane
+    if (slowest.beforeLive !== undefined) data['slowest_relay.before_live'] = slowest.beforeLive
+    if (slowest.kinds) data['slowest_relay.kinds'] = slowest.kinds.join(',')
   }
   return Object.keys(data).length ? { data } : {}
 }
