@@ -13,6 +13,7 @@ import {
   type FrameDeps,
   type LimitsAnswer,
   RECHECK_SIGNED_OUT_MS,
+  type SignedOutNotice,
   SignerFrame,
 } from './frame'
 import type { Limits, OpenKey, Reply } from './signer'
@@ -41,7 +42,7 @@ function setup(first: LimitsAnswer, open: OpenKey | undefined) {
   let answerNext = first
   let key = open
   let clock = 1_000_000
-  const posts: { reply: Reply; origin: string }[] = []
+  const posts: { reply: Reply | SignedOutNotice; origin: string }[] = []
   const wipe = vi.fn(async () => {
     key = undefined
   })
@@ -110,6 +111,7 @@ describe('checking the sign-in', () => {
     await t.frame.handle(signRequest('after'), PEEK)
     expect(t.posts.map((p) => p.reply)).toEqual([
       expect.objectContaining({ id: 'before', result: expect.any(String) }),
+      { error: 'not_signed_in' },
       { id: 'after', error: 'not_signed_in' },
     ])
   })
@@ -125,6 +127,7 @@ describe('checking the sign-in', () => {
     expect(t.posts.map((p) => p.reply)).toEqual([
       expect.objectContaining({ id: 'before', result: expect.any(String) }),
       expect.objectContaining({ id: 'still fresh', result: expect.any(String) }),
+      { error: 'not_signed_in' },
       { id: 'stale', error: 'not_signed_in' },
     ])
     expect(t.wipe).toHaveBeenCalled()
@@ -145,9 +148,66 @@ describe('checking the sign-in', () => {
   })
 })
 
+describe('telling the app the sign-in ended, unasked (8f51dd07)', () => {
+  it('tells the app it answered, with no id, when a check finds the sign-in ended while it asks nothing', async () => {
+    const t = setup(signIn, { pubkey, secretKey })
+    await t.frame.handle(signRequest('before'), PEEK)
+    t.next({ kind: 'signed-out' }) // the tab comes back into view, and Estiva ID's cookie is gone
+    await t.frame.check()
+    expect(t.posts.slice(1)).toEqual([{ reply: { error: 'not_signed_in' }, origin: PEEK }])
+  })
+
+  it('tells it once, however many later checks find the sign-in still ended', async () => {
+    const t = setup(signIn, { pubkey, secretKey })
+    await t.frame.handle(signRequest('before'), PEEK)
+    t.next({ kind: 'signed-out' })
+    await t.frame.check()
+    t.advance(CHECK_EVERY_MS)
+    await t.frame.check()
+    await t.frame.check()
+    expect(t.posts.filter((p) => !('id' in p.reply))).toHaveLength(1)
+  })
+
+  it('tells again after the person signed back in and that sign-in ended too', async () => {
+    const t = setup(signIn, { pubkey, secretKey })
+    await t.frame.handle(signRequest('before'), PEEK)
+    t.next({ kind: 'signed-out' })
+    await t.frame.check()
+    t.next(signIn)
+    await t.frame.check()
+    t.next({ kind: 'signed-out' })
+    await t.frame.check()
+    expect(t.posts.filter((p) => !('id' in p.reply))).toHaveLength(2)
+  })
+
+  it('tells nothing to an app that has asked nothing on this page', async () => {
+    const t = setup(signIn, { pubkey, secretKey })
+    await t.frame.check() // signed in, but the app has asked nothing yet
+    t.next({ kind: 'signed-out' })
+    await t.frame.check()
+    expect(t.posts).toEqual([])
+  })
+
+  it('tells nothing to an address that is not a registered app, though it asked', async () => {
+    const t = setup(signIn, { pubkey, secretKey })
+    await t.frame.handle(signRequest('stranger'), 'https://evil.example')
+    t.next({ kind: 'signed-out' })
+    await t.frame.check()
+    expect(t.posts).toEqual([])
+  })
+
+  it('tells nothing when Estiva ID cannot be reached: offline is not signed out', async () => {
+    const t = setup(signIn, { pubkey, secretKey })
+    await t.frame.handle(signRequest('before'), PEEK)
+    t.next({ kind: 'unknown' })
+    await t.frame.check()
+    expect(t.posts).toHaveLength(1)
+  })
+})
+
 describe('a request held while the key is locked', () => {
   it('is answered at once when the key opens while a check is running, not at the next interval', async () => {
-    const posts: Reply[] = []
+    const posts: (Reply | SignedOutNotice)[] = []
     let key: OpenKey | undefined
     let tapMeanwhile = false
     let reads = 0
@@ -189,7 +249,7 @@ describe('a request held while the key is locked', () => {
     await t.frame.check()
     expect(t.posts).toHaveLength(2)
     const signed = JSON.parse((t.posts[1]?.reply as { result: string }).result)
-    expect(t.posts[1]?.reply.id).toBe('held')
+    expect(t.posts[1]?.reply).toMatchObject({ id: 'held' })
     expect(signed.pubkey).toBe(pubkey)
   })
 
