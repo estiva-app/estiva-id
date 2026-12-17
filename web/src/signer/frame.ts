@@ -9,6 +9,13 @@
  * minutes once online, an open tab in the background included). The key is wiped only on a definite answer: signed out
  * (401), or another person signed in. A network error, a server error or an
  * offline open keeps the key and the last known sign-in.
+ *
+ * When a check finds the sign-in ended, the app that framed this page hears it
+ * unasked, `{ error: "not_signed_in" }` with no id (8f51dd07; SPEC §4.3), so it
+ * shows its sign-in screen at once even when it has nothing to ask: Leaf, back
+ * in view with nothing to read, kept showing the page until its next read. Only
+ * an app this page has answered hears it, and only when a sign-in it answered
+ * for ends.
  */
 import {
   type Limits,
@@ -31,13 +38,18 @@ export type LimitsAnswer =
   | { kind: 'signed-out' }
   | { kind: 'unknown' }
 
+/** Told unasked when the sign-in ends: no id, since it answers no request (an app may send any id, "" included). */
+export interface SignedOutNotice {
+  error: 'not_signed_in'
+}
+
 export interface FrameDeps {
   fetchLimits: () => Promise<LimitsAnswer>
   openKey: () => Promise<OpenKey | undefined>
   wipe: () => Promise<void>
   unlockUrl: (appName: string) => string
-  /** Send a reply to the app at `origin`. */
-  post: (reply: Reply, origin: string) => void
+  /** Send a reply, or the unasked notice, to the app at `origin`. */
+  post: (reply: Reply | SignedOutNotice, origin: string) => void
   now?: () => number
 }
 
@@ -53,6 +65,8 @@ export class SignerFrame {
   private checking: Promise<void> | undefined
   private held: Held[] = []
   private checkedAt = Number.NEGATIVE_INFINITY
+  /** The app that framed this page, once it has been answered as a registered app: who hears the sign-in end. */
+  private answered: string | undefined
 
   constructor(private readonly deps: FrameDeps) {}
 
@@ -110,6 +124,7 @@ export class SignerFrame {
       return this.retryHeld()
     }
     if (found.kind === 'signed-out') {
+      const ended = this.signIn.state === 'signed-in'
       this.signIn = { state: 'signed-out' }
       await this.deps.wipe()
       const held = this.held
@@ -117,6 +132,8 @@ export class SignerFrame {
       for (const { request, origin } of held) {
         this.deps.post({ id: request.id, error: 'not_signed_in' }, origin)
       }
+      // Once per sign-in that ends: the app may have nothing to ask, and would not learn until it did.
+      if (ended && this.answered) this.deps.post({ error: 'not_signed_in' }, this.answered)
       return
     }
     this.signIn = { state: 'signed-in', limits: found.limits }
@@ -151,6 +168,7 @@ export class SignerFrame {
     const { limits } = this.signIn
     const app = appAt(this.signIn, origin)
     if (!app) return // not a registered app: no answer at all
+    this.answered = origin
     if (heldFor !== undefined && heldFor !== limits.pubkey) {
       // Another person signed in while it waited: the app asked for someone else.
       this.deps.post({ id: request.id, error: 'not_signed_in' }, origin)
