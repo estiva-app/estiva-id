@@ -218,6 +218,7 @@ function readSlowestRelay(
   if (typeof beforeLive === 'boolean') out.beforeLive = beforeLive
   if (
     Array.isArray(kinds) &&
+    kinds.length > 0 &&
     kinds.length <= MAX_SLOWEST_KINDS &&
     kinds.every(
       (k): k is number => typeof k === 'number' && Number.isInteger(k) && k >= 0 && k <= MAX_KIND,

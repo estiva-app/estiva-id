@@ -351,6 +351,7 @@ describe('POST /timing', () => {
       { slowestRelayKinds: [9, 9.5] },
       { slowestRelayKinds: Array.from({ length: 13 }, (_, i) => i) },
       { slowestRelayKinds: 'f'.repeat(64) },
+      { slowestRelayKinds: [] },
     ]) {
       sentry.mockClear()
       await send(personToken, { ...timing(), waitMs: 4300, slowestRelayMs: 3600, ...bad })
