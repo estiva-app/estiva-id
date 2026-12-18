@@ -91,6 +91,17 @@ export interface SlowestRelay {
   kinds?: number[]
 }
 
+/**
+ * How long the page could not respond inside the open: the longest stretch, when it began from the open's start
+ * (none when there was no stretch), and all of them together. Durations only, never what the page was doing.
+ * why: https://github.com/estiva-app/estiva-docs/blob/main/decisions/a-page-open-timing-also-carries-its-longest-freeze.md
+ */
+export interface Freezes {
+  longestMs: number
+  longestAtMs?: number
+  allMs: number
+}
+
 export interface PageTiming {
   app: string
   release: string
@@ -120,6 +131,8 @@ export interface PageTiming {
   kept?: boolean
   /** The open's slowest relay request, when the browser sent its wait. */
   slowestRelay?: SlowestRelay
+  /** The open's freezes, when its browser reports them: missing is not "none". */
+  freezes?: Freezes
   browser: Software
   pubkey: string
   account: AccountKind
@@ -177,6 +190,7 @@ export function rebuildTiming(
   // Whether anything was kept belongs to a page load: a move inside the app keeps what the page already has.
   const kept = how !== 'in-app' && typeof input.kept === 'boolean' ? { kept: input.kept } : {}
   const slowest = readSlowestRelay(input, waitMs)
+  const freezes = readFreezes(input, waitMs)
   return {
     ...picture,
     ...steps,
@@ -184,6 +198,7 @@ export function rebuildTiming(
     ...asks,
     ...kept,
     ...(slowest ? { slowestRelay: slowest } : {}),
+    ...(freezes ? { freezes } : {}),
     app: known.app,
     release:
       typeof input.release === 'string' && RELEASE.test(input.release) ? input.release : 'unknown',
@@ -195,6 +210,19 @@ export function rebuildTiming(
     pubkey: known.pubkey,
     account: known.account,
   }
+}
+
+/**
+ * The open's freezes, built from the list: whole numbers that fit together and fit the open, or none of them, so a
+ * half-read group never passes for a short freeze.
+ */
+function readFreezes(input: Record<string, unknown>, waitMs: number): Freezes | undefined {
+  const { longestFreezeMs: longestMs, longestFreezeAtMs: longestAtMs, frozenMs: allMs } = input
+  const whole = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v) && v >= 0
+  if (!whole(longestMs) || !whole(allMs) || longestMs > allMs || allMs > waitMs) return undefined
+  if (longestMs === 0) return longestAtMs === undefined ? { longestMs, allMs } : undefined
+  if (!whole(longestAtMs) || longestAtMs + longestMs > waitMs) return undefined
+  return { longestMs, longestAtMs, allMs }
 }
 
 /**
@@ -331,6 +359,12 @@ function spentOf(timing: PageTiming) {
     if (slowest.lane) data['slowest_relay.lane'] = slowest.lane
     if (slowest.beforeLive !== undefined) data['slowest_relay.before_live'] = slowest.beforeLive
     if (slowest.kinds) data['slowest_relay.kinds'] = slowest.kinds.join(',')
+  }
+  const freezes = timing.freezes
+  if (freezes) {
+    data['freeze.longest'] = freezes.longestMs
+    if (freezes.longestAtMs !== undefined) data['freeze.longest_at'] = freezes.longestAtMs
+    data['freeze.all'] = freezes.allMs
   }
   return Object.keys(data).length ? { data } : {}
 }
