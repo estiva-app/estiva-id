@@ -28,6 +28,7 @@ const limits = (headers: Record<string, string> = {}) =>
 interface Body {
   pubkey: string
   deviceKeys: boolean
+  delegated: boolean
   deployment: { nip98UrlPrefixes: string[]; relayAuthUrls: string[] }
   apps: { origin: string; clientId: string; allowedKinds: number[]; status: string }[]
 }
@@ -96,6 +97,21 @@ describe('the signer page reads who is signed in and what each app may sign', ()
     expect((await limits({ cookie: '' })).status).toBe(401)
     await query(`update users set status = 'offboarded' where id = $1`, [userId])
     expect((await limits()).status).toBe(401)
+  })
+
+  it('answers a bot signed in as its person, and says so, so the signer is not silent to it (PEEKS-26)', async () => {
+    expect(((await (await limits()).json()) as Body).delegated).toBe(false)
+    await query(
+      `insert into app_credentials (client_id, name, allowed_kinds, client_secret_hash)
+       values ('ada-claude', 'Ada’s Claude', '{27235}', 'not-a-real-hash')`,
+    )
+    const { token } = await createSession({
+      userId,
+      delegate: { clientId: 'ada-claude', tag: 'Ada’s Claude' },
+    })
+    const response = await limits({ cookie: `${SESSION_COOKIE}=${token}` })
+    expect(response.status).toBe(200)
+    expect(await response.json()).toMatchObject({ pubkey, delegated: true })
   })
 
   it('refuses a read from any page but its own origin, so a company’s apps are not a public list', async () => {

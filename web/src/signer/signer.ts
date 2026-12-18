@@ -34,6 +34,8 @@ export interface Limits {
   pubkey: string
   /** Whether this person's key opens on their devices yet (`DEVICE_KEYS`). */
   deviceKeys: boolean
+  /** A bot signed in as this person: it never signs here, where nothing would name the bot (PEEKS-26). */
+  delegated: boolean
   deployment: { nip98UrlPrefixes: string[]; relayAuthUrls: string[] }
   apps: SignerApp[]
 }
@@ -173,18 +175,20 @@ export async function answer(
   }
 }
 
-/** The open key, only if it is the signed-in person's. */
+/** The open key, only if it is the signed-in person's, and they signed in themselves. */
 async function keyFor(limits: Limits, deps: SignerDeps): Promise<OpenKey | undefined> {
+  if (limits.delegated) return undefined
   const key = await deps.openKey()
   return key && key.pubkey === limits.pubkey ? key : undefined
 }
 
 /**
  * No open key: NIP-46's challenge, or, for a person whose key does not open on
- * devices yet, `not_on_device`, on which the app keeps asking `/sign`.
+ * devices yet or whose bot is asking, `not_on_device`, on which the app keeps
+ * asking `/sign`.
  */
 function locked(id: string, app: SignerApp, limits: Limits, deps: SignerDeps) {
-  if (!limits.deviceKeys) {
+  if (!limits.deviceKeys || limits.delegated) {
     return {
       reply: refuse(id, 'not_on_device', 'This key does not open on devices yet'),
       waiting: false,
