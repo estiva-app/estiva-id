@@ -388,6 +388,8 @@ describe('POST /timing', () => {
 
   it('sends none of the freezes when one is not a whole number, or they do not fit each other or the open', async () => {
     const fine = { longestFreezeMs: 2700, longestFreezeAtMs: 350, frozenMs: 3100 }
+    await send(personToken, { ...timing(), waitMs: 4300, ...fine })
+    expect(sentEvent().contexts.trace.data).toMatchObject({ 'freeze.longest': 2700 })
     for (const bad of [
       { longestFreezeMs: 'plantedtitle' },
       { longestFreezeMs: 12.5 },
