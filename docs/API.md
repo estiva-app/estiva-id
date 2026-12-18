@@ -983,7 +983,10 @@ The person-facing page is `/device?code=XXXX-XXXX`.
   secret is required again, so a leaked device code is worthless.
 - **The session reaches app sign-in only.** `requireSession` refuses it with
   `403 detail.reason: delegated_session`, audited as `session.delegate_refused`.
-  Only `/me`, `/auth/logout`, `/authorize` and `/token` accept it. It lasts
+  Only `/me`, `/auth/logout`, `/authorize`, `/token` and `/signer/limits` accept
+  it. The last answers `delegated: true`, so the signer says `not_on_device`,
+  whatever key is open in that browser, and the app signs through `/sign`, which
+  stamps the bot. It lasts
   `DELEGATED_SESSION_TTL_SECONDS` (24h).
 - **Every token minted from it** carries `act: { sub: <bot client id> }` and
   `sid`, and lives `DELEGATED_JWT_TTL_SECONDS` (300s). Both are this service's

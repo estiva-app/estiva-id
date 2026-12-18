@@ -83,9 +83,10 @@ export function signerRoutes(): Hono<AppEnv> {
     }
     return c.json({
       pubkey,
-      // A bot's browser never holds its person's key: the signer answers `not_on_device`,
-      // and the app asks `/sign`, which stamps what the bot signs.
-      deviceKeys: !delegate && (await deviceKeysFor(userId)),
+      deviceKeys: await deviceKeysFor(userId),
+      // The signer answers a bot `not_on_device` whatever key is open here, and the
+      // app asks `/sign`, which checks the delegation and stamps what the bot signs.
+      delegated: delegate !== undefined,
       deployment: {
         nip98UrlPrefixes: cfg.SIGN_NIP98_ALLOWED_URL_PREFIXES,
         relayAuthUrls: cfg.SIGN_RELAY_AUTH_ALLOWED_URLS,

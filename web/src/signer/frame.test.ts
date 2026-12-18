@@ -34,6 +34,7 @@ const peek: SignerApp = {
 const limits: Limits = {
   pubkey,
   deviceKeys: true,
+  delegated: false,
   deployment: { nip98UrlPrefixes: [], relayAuthUrls: [] },
   apps: [peek],
 }

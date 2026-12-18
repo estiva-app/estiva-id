@@ -26,6 +26,7 @@ const peek: SignerApp = {
 const limits = (over: Partial<Limits> = {}): Limits => ({
   pubkey,
   deviceKeys: true,
+  delegated: false,
   deployment: {
     nip98UrlPrefixes: ['https://relay.estiva.app/'],
     relayAuthUrls: ['wss://relay.estiva.app'],
@@ -132,6 +133,23 @@ describe('signing for an app', () => {
     )
     expect(waiting).toBe(false)
     expect(reply).toMatchObject({ error: 'not_on_device' })
+  })
+
+  it('signs and decrypts nothing for a bot signed in as the person, even with their key open here (PEEKS-26)', async () => {
+    const bot = limits({ delegated: true })
+    const ask = (method: string, params: unknown[], l: Limits) =>
+      answer({ id: 'b1', method, params }, peek, l, deps())
+    const sealed = await ask('nip44_encrypt', [pubkey, 'read up to 42'], limits())
+    const { result } = sealed.reply as { result: string }
+    for (const [method, params] of [
+      ['sign_event', [JSON.stringify({ kind: 1, content: '' })]],
+      ['nip44_encrypt', [pubkey, 'read up to 42']],
+      ['nip44_decrypt', [pubkey, result]],
+    ] as const) {
+      const { reply, waiting } = await ask(method, [...params], bot)
+      expect(reply).toMatchObject({ id: 'b1', error: 'not_on_device' })
+      expect(waiting).toBe(false)
+    }
   })
 })
 
