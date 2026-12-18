@@ -362,6 +362,53 @@ describe('POST /timing', () => {
     }
   })
 
+  it('sends the open’s freezes — the longest, when it began, and all of them together — on the open’s span', async () => {
+    await send(personToken, {
+      ...timing(),
+      how: 'in-app',
+      waitMs: 4300,
+      longestFreezeMs: 2700,
+      longestFreezeAtMs: 350,
+      frozenMs: 3100,
+    })
+    expect(sentEvent().contexts.trace.data).toEqual({
+      'freeze.longest': 2700,
+      'freeze.longest_at': 350,
+      'freeze.all': 3100,
+    })
+  })
+
+  it('sends zeros for an open whose browser saw no freeze, and nothing when the browser does not report them', async () => {
+    await send(personToken, { ...timing(), waitMs: 4300, longestFreezeMs: 0, frozenMs: 0 })
+    expect(sentEvent().contexts.trace.data).toEqual({ 'freeze.longest': 0, 'freeze.all': 0 })
+    sentry.mockClear()
+    await send(personToken, { ...timing(), waitMs: 4300 })
+    expect(sentEvent().contexts.trace.data).toBeUndefined()
+  })
+
+  it('sends none of the freezes when one is not a whole number, or they do not fit each other or the open', async () => {
+    const fine = { longestFreezeMs: 2700, longestFreezeAtMs: 350, frozenMs: 3100 }
+    await send(personToken, { ...timing(), waitMs: 4300, ...fine })
+    expect(sentEvent().contexts.trace.data).toMatchObject({ 'freeze.longest': 2700 })
+    for (const bad of [
+      { longestFreezeMs: 'plantedtitle' },
+      { longestFreezeMs: 12.5 },
+      { longestFreezeMs: -1 },
+      { longestFreezeMs: 3200 }, // longer than all of them
+      { longestFreezeMs: 0 }, // none, yet it began somewhere
+      { longestFreezeAtMs: 'plantedtitle' },
+      { longestFreezeAtMs: undefined },
+      { longestFreezeAtMs: 1601 }, // ends after the open
+      { frozenMs: 4301 }, // longer than the open
+      { frozenMs: { '#h': ['plantedtitle'] } },
+    ]) {
+      sentry.mockClear()
+      await send(personToken, { ...timing(), waitMs: 4300, ...fine, ...bad })
+      expect(sentEvent().contexts.trace.data, JSON.stringify(bad)).toBeUndefined()
+      expect(sentCalls()[0]?.body).not.toContain('plantedtitle')
+    }
+  })
+
   it('sends no picture number when the browser sent none', async () => {
     await send(personToken, timing())
     expect(sentEvent().measurements).toBeUndefined()
