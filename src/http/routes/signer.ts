@@ -40,7 +40,7 @@ import { loadSignerApps } from '../../domain/signer-apps.js'
 import { findUserById } from '../../domain/users.js'
 import { badRequest, forbidden, notFound, unauthenticated } from '../../errors.js'
 import type { AppEnv } from '../app.js'
-import { requireSession } from '../middleware/session.js'
+import { requireAnySession, requireSession } from '../middleware/session.js'
 import { readUiFile } from '../ui.js'
 import { framingOrigins } from './key-test.js'
 
@@ -55,7 +55,10 @@ export function signerRoutes(): Hono<AppEnv> {
     return c.html(html)
   })
 
-  routes.get('/signer/limits', requireSession, async (c) => {
+  // A bot's sign-in as its person is answered too (PEEKS-26): refused, the signer
+  // knew nobody and stayed silent, which an app takes for unreachable.
+  // why: https://github.com/estiva-app/estiva-docs/blob/main/decisions/a-sign-in-held-by-an-agent-as-its-person-is-a-developers-test-tool.md
+  routes.get('/signer/limits', requireAnySession, async (c) => {
     // Read by the signer page on this origin only. A browser marks every
     // request with where it came from; anything else is not the signer.
     if (c.req.header('sec-fetch-site') !== 'same-origin') {
@@ -63,7 +66,7 @@ export function signerRoutes(): Hono<AppEnv> {
     }
     c.header('cache-control', 'no-store')
 
-    const { userId } = c.get('session')
+    const { userId, delegate } = c.get('session')
     const [user, pubkey] = await Promise.all([findUserById(userId), getActivePubkey(userId)])
     // Offboarded, or no key: signed out as far as the signer is concerned.
     if (!user || user.status !== 'active' || !pubkey) {
@@ -80,7 +83,9 @@ export function signerRoutes(): Hono<AppEnv> {
     }
     return c.json({
       pubkey,
-      deviceKeys: await deviceKeysFor(userId),
+      // A bot's browser never holds its person's key: the signer answers `not_on_device`,
+      // and the app asks `/sign`, which stamps what the bot signs.
+      deviceKeys: !delegate && (await deviceKeysFor(userId)),
       deployment: {
         nip98UrlPrefixes: cfg.SIGN_NIP98_ALLOWED_URL_PREFIXES,
         relayAuthUrls: cfg.SIGN_RELAY_AUTH_ALLOWED_URLS,

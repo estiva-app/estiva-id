@@ -7,6 +7,7 @@ import { Hono } from 'hono'
  * address two apps registered is answered for nobody.
  */
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import { resetConfigForTests } from '../../config.js'
 import { closePool, query } from '../../db/pool.js'
 import { SESSION_COOKIE, createSession, revokeSession } from '../../domain/sessions.js'
 import { createUserWithKey } from '../../domain/users.js'
@@ -96,6 +97,28 @@ describe('the signer page reads who is signed in and what each app may sign', ()
     expect((await limits({ cookie: '' })).status).toBe(401)
     await query(`update users set status = 'offboarded' where id = $1`, [userId])
     expect((await limits()).status).toBe(401)
+  })
+
+  it('tells a bot signed in as its person that the key is not on this device, so the app keeps asking /sign (PEEKS-26)', async () => {
+    process.env.DEVICE_KEYS = 'all'
+    resetConfigForTests()
+    try {
+      expect(((await (await limits()).json()) as Body).deviceKeys).toBe(true)
+      await query(
+        `insert into app_credentials (client_id, name, allowed_kinds, client_secret_hash)
+         values ('ada-claude', 'Ada’s Claude', '{27235}', 'not-a-real-hash')`,
+      )
+      const { token } = await createSession({
+        userId,
+        delegate: { clientId: 'ada-claude', tag: 'Ada’s Claude' },
+      })
+      const response = await limits({ cookie: `${SESSION_COOKIE}=${token}` })
+      expect(response.status).toBe(200)
+      expect(await response.json()).toMatchObject({ pubkey, deviceKeys: false })
+    } finally {
+      Reflect.deleteProperty(process.env, 'DEVICE_KEYS')
+      resetConfigForTests()
+    }
   })
 
   it('refuses a read from any page but its own origin, so a company’s apps are not a public list', async () => {
