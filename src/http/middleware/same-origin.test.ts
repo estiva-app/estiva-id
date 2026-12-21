@@ -13,9 +13,18 @@ import { createSession, peekSession } from '../../domain/sessions.js'
 import { createUserWithKey } from '../../domain/users.js'
 import { prepareDatabase, truncateAll } from '../../test/db.js'
 import { createApp } from '../app.js'
-import { CROSS_ORIGIN_WRITES } from '../cors.js'
 
 const app = createApp()
+/** What Peek, Ship and Leaf send here from their own address, with a token. */
+const APP_WRITES = [
+  '/token',
+  '/sign',
+  '/nip44/encrypt',
+  '/nip44/decrypt',
+  '/directory/lookup',
+  '/report',
+  '/timing',
+]
 const OWN = 'http://localhost:8787'
 const SIBLING = 'https://peek.estiva.app'
 
@@ -70,6 +79,11 @@ describe('a change sent with the sign-in from another page', () => {
     expect(await otherDeviceSignedIn()).toBe(true)
   })
 
+  it('is refused when the browser says no page sent it (Sec-Fetch-Site: none)', async () => {
+    await refusedAsCrossOrigin(await signOthersOut({ 'sec-fetch-site': 'none' }))
+    expect(await otherDeviceSignedIn()).toBe(true)
+  })
+
   it('is refused by its Origin when the browser sends no Sec-Fetch-Site', async () => {
     await refusedAsCrossOrigin(await signOthersOut({ origin: SIBLING }))
     await refusedAsCrossOrigin(await signOthersOut({ origin: 'null' }))
@@ -106,7 +120,7 @@ describe('a change sent from where it belongs', () => {
     expect(await otherDeviceSignedIn()).toBe(false)
   })
 
-  it.each([...CROSS_ORIGIN_WRITES])('%s still answers an app on its own address', async (path) => {
+  it.each(APP_WRITES)('%s still answers an app on its own address', async (path) => {
     const res = await app.request(path, {
       method: 'POST',
       headers: {

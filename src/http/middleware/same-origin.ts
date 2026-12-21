@@ -23,7 +23,8 @@ import { CROSS_ORIGIN_WRITES } from '../cors.js'
  *
  * How the browser says so:
  * - `Sec-Fetch-Site`, which the page cannot set: anything but `same-origin` is
- *   another page. (`none` is the person's own navigation, and a write never is.)
+ *   refused, `none` too (a navigation the person started; no write of ours is
+ *   one), as the signer's own routes do.
  * - Without it (a browser older than Safari 16.4), the `Origin` every browser
  *   sends on a POST: anything but this service's own origin is another page.
  * - With neither, the caller is not a browser — the command line, a script, a
@@ -45,7 +46,7 @@ function isWrite(method: string): boolean {
 }
 
 function fromAnotherPage(fetchSite: string | undefined, origin: string | undefined): boolean {
-  if (fetchSite !== undefined) return fetchSite !== 'same-origin' && fetchSite !== 'none'
+  if (fetchSite !== undefined) return fetchSite !== 'same-origin'
   if (origin === undefined) return false
   return !ownOrigins().has(origin)
 }
