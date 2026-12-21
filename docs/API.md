@@ -27,6 +27,22 @@ Two authentication modes:
   delegated session keeps a fixed 24 hours and has no idle end.
 * **Bearer JWT** — for apps on other origins. This is what `/sign` takes.
 
+### Writes come from Estiva ID's own pages
+
+A `POST`, `PUT`, `PATCH` or `DELETE` that a browser marks as coming from another
+page is refused with `403` and `reason: "cross_origin"` (PEEKS-21): a
+`Sec-Fetch-Site` other than `same-origin`, or, from a browser that does not send
+it, an `Origin` other than this service's own. `SameSite=Lax` is not enough on
+its own: every estiva.app address is the same site, so a form on
+`peek.estiva.app` would carry the cookie here.
+
+The endpoints apps call from their own address are exempt, because they
+authenticate with what the caller sends and read the cookie, if at all, only
+when `Origin` is this service's own: `/token`, `/sign`, `/nip44/encrypt`,
+`/nip44/decrypt`, `/directory/lookup`, `/report`,
+`/report/server-error-on-purpose` and `/timing`. A caller that is not a browser
+sends neither header and is not affected.
+
 ---
 
 ## Health
@@ -435,9 +451,9 @@ them; kind:0 is replaceable, so it is a rewrite and safe to run twice.
 /logout?client_id=…&post_logout_redirect_uri=…&state=…
 ```
 
-`POST /auth/logout` cannot be reached from another origin — the cookie is
-`SameSite=Lax` and no CORS is served, so a cross-origin `POST` carries no
-session and logs nobody out. This is the same constraint that made `/authorize`
+`POST /auth/logout` cannot be used from another origin: every write from
+another page is refused with `403` and `reason: "cross_origin"` (see "Writes
+come from Estiva ID's own pages" below). This is the same constraint that made `/authorize`
 a redirect, with the same answer: a top-level navigation (PEEK-122).
 
 `post_logout_redirect_uri` is validated against **the same registered list as
