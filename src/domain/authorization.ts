@@ -2,10 +2,13 @@
  * Authorization codes with PKCE (PEEK-90).
  *
  * The bridge between "signed in on this origin" and "an app on another origin
- * holds a token", and the only one: `POST /token` takes no session cookie. The
- * cookie could not cross origins anyway — it is `SameSite=Lax` and `/token`
- * allows no credentials — and neither of those should be relaxed on the origin
- * that holds every custodied signing key.
+ * holds a token", and the only one: `POST /token` takes no session cookie. An
+ * app could not use the cookie anyway — `/token` allows no credentials, so a
+ * browser hides the answer to any request that carried it, and every other
+ * write from another page is refused (`http/middleware/same-origin.ts`) — and
+ * neither of those should be relaxed on the origin that holds every custodied
+ * signing key. `SameSite=Lax` alone does not do it: every estiva.app address
+ * is the same site, so their requests carry the cookie (PEEKS-21).
  *
  * A code is a bearer credential in transit through a browser redirect, so it is
  * treated like one: hashed at rest, expiring in a minute, usable once, and

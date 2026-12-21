@@ -2,8 +2,10 @@
  * `GET /logout` — RP-initiated end session (PEEK-122).
  *
  * `POST /auth/logout` already ends a session, and an app on another origin
- * cannot reach it: the cookie is `SameSite=Lax` and no CORS is served, so a
- * cross-origin `POST` carries no session and logs nobody out. That is the same
+ * cannot use it: a write from another page is refused (`middleware/same-origin.ts`,
+ * PEEKS-21) — the `SameSite=Lax` cookie alone would not stop one from another
+ * estiva.app address, which is the same site — and an app on another site
+ * gets no cookie sent at all. That is the same
  * constraint that made `/authorize` a redirect (PEEK-90), and it has the same
  * answer — a top-level navigation, which is the only thing that carries the
  * cookie.
