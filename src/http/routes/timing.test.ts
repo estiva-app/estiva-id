@@ -270,14 +270,20 @@ describe('POST /timing', () => {
     expect(sentEvent().tags.open).toBeUndefined()
   })
 
-  it('calls every Leaf page load a new tab or reload, since Leaf keeps no copy to have or lack', async () => {
+  it('names a Leaf page load by what Leaf says it kept, and a Leaf bundle that says nothing gets no kind', async () => {
     await query('update app_credentials set redirect_uris = $1 where client_id = $2', [
       [`${ORIGIN}/auth/callback`],
       'estiva-leaf',
     ])
     const leafToken = (await issueToken({ pubkey: personPubkey, clientId: 'estiva-leaf' })).token
-    await send(leafToken, { ...timing(), screen: 'document' })
+    await send(leafToken, { ...timing(), screen: 'document', kept: false })
+    expect(sentEvent().tags.open).toBe('nothing-kept')
+    sentry.mockClear()
+    await send(leafToken, { ...timing(), screen: 'document', kept: true })
     expect(sentEvent().tags.open).toBe('new-tab-or-reload')
+    sentry.mockClear()
+    await send(leafToken, { ...timing(), screen: 'document' })
+    expect(sentEvent().tags.open).toBeUndefined()
   })
 
   it('leaves out all six steps when they do not add up to the wait or one is not a whole number, and still sends the wait', async () => {
