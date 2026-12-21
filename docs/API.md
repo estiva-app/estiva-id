@@ -36,9 +36,11 @@ it, an `Origin` other than this service's own. `SameSite=Lax` is not enough on
 its own: every estiva.app address is the same site, so a form on
 `peek.estiva.app` would carry the cookie here.
 
-The endpoints apps call from their own address are exempt, because they never
-read the cookie: `/token`, `/sign`, `/nip44/encrypt`, `/nip44/decrypt`,
-`/directory/lookup`, `/report` and `/timing`. A caller that is not a browser
+The endpoints apps call from their own address are exempt, because they
+authenticate with what the caller sends and read the cookie, if at all, only
+when `Origin` is this service's own: `/token`, `/sign`, `/nip44/encrypt`,
+`/nip44/decrypt`, `/directory/lookup`, `/report`,
+`/report/server-error-on-purpose` and `/timing`. A caller that is not a browser
 sends neither header and is not affected.
 
 ---
