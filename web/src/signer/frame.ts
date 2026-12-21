@@ -30,8 +30,11 @@ import {
 /** How often the sign-in is checked, and how old a check may be when a request is answered. */
 export const CHECK_EVERY_MS = 3 * 60_000
 
-/** The requests answered as a person: signing and encrypting. `get_public_key`, `connect` and `ping` are not. */
-const ACTS_AS_PERSON = new Set(['sign_event', 'nip44_encrypt', 'nip44_decrypt'])
+/**
+ * The requests answered as a person: who they are, signing and encrypting. A page is answered as one person for
+ * its whole life (NIP-46: a connection is one person's); `connect` and `ping` are not answered as anyone.
+ */
+const ACTS_AS_PERSON = new Set(['get_public_key', 'sign_event', 'nip44_encrypt', 'nip44_decrypt'])
 
 /** A "signed out" this old is checked again before it refuses a request: the person may have signed back in. */
 export const RECHECK_SIGNED_OUT_MS = 10_000
@@ -71,9 +74,9 @@ export class SignerFrame {
   /** The app that framed this page, once it has been answered as a registered app: who hears the sign-in end. */
   private answered: string | undefined
   /**
-   * The person this page last told the app it is (its `get_public_key`, else its first signature or encryption):
-   * the only person it signs or encrypts as for that app (PEEKS-20; Miky, 21 Dec 2026). Once another person is
-   * signed in, every such request is refused as `not_signed_in` until the app asks `get_public_key` again.
+   * The person this page first answered the app as (its `get_public_key`, signature or encryption): the only person
+   * it answers as for that app (PEEKS-20; Miky, 21 Dec 2026). While another person is signed in, each such request
+   * is refused as `not_signed_in`; the app starts over with a new page of this signer.
    */
   private answeredAs: string | undefined
   /** Whether the app has heard, unasked, that the person it was answered as is no longer the one signed in. */
@@ -192,14 +195,12 @@ export class SignerFrame {
     const app = appAt(this.signIn, origin)
     if (!app) return // not a registered app: no answer at all
     this.answered = origin
-    if (request.method === 'get_public_key') {
-      // The app learns who is signed in now, and is answered as them from here on.
-      this.answeredAs = limits.pubkey
-      this.toldSwitched = false
-    } else if (ACTS_AS_PERSON.has(request.method)) {
-      this.answeredAs ??= limits.pubkey
+    if (ACTS_AS_PERSON.has(request.method)) {
+      // A held request binds the page to the person it was held for, not to whoever is signed in by its retry.
+      this.answeredAs ??= heldFor ?? limits.pubkey
       if (this.answeredAs !== limits.pubkey) {
-        // Never as the person signed in since: the app asked for the one it was answered as (PEEKS-20).
+        // Never as the person signed in since, and not even who that is: the page starts over with a new signer
+        // (PEEKS-20; Miky, 21 Dec 2026). Every sign-in in Peek, Ship and Leaf loads one, via Estiva ID and back.
         this.deps.post({ id: request.id, error: 'not_signed_in' }, origin)
         return
       }

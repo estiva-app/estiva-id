@@ -151,6 +151,17 @@ describe('GET /logout, for a person whose key opens on the device (PEEKS-20)', (
     expect(await resolveSession(sessionToken)).toBeUndefined()
   })
 
+  it('leaves the person’s key and their open apps alone when their agent’s session signs out', async () => {
+    const agent = await createSession({
+      userId: ada.id,
+      delegate: { clientId: CLIENT, tag: 'Ada’s Claude' },
+    })
+    const response = await logout(logoutUrl(), `estiva_id_session=${agent.token}`)
+    expect(response.status).toBe(302)
+    expect(response.headers.get('clear-site-data')).toBeNull()
+    expect(await response.text()).not.toContain('BroadcastChannel')
+  })
+
   it('cannot be made to run script through the address it goes on to', () => {
     const page = signedOutPage('https://ship.test/callback?x=</script><script>alert(1)</script>"')
     expect(page).not.toContain('</script><script>alert(1)')

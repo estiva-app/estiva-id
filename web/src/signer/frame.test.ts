@@ -339,15 +339,34 @@ describe('another person signs in while the app is open (PEEKS-20)', () => {
     ])
   })
 
-  it('answers as the new person once the app asks who is signed in again', async () => {
+  it('refuses even who is signed in, so asking it does not re-open the page as the new person', async () => {
+    // @estiva-app/identity asks get_public_key before every encryption: that must not undo the refusal.
     const t = await switched()
     await t.frame.check()
     await t.frame.handle({ id: 'who2', method: 'get_public_key' }, PEEK)
     await t.frame.handle(signRequest('after'), PEEK)
     const reply = (id: string) => t.posts.find((p) => 'id' in p.reply && p.reply.id === id)?.reply
-    const [who, signed] = [reply('who2'), reply('after')]
-    expect(who).toEqual({ id: 'who2', result: otherPubkey })
+    expect(reply('who2')).toEqual({ id: 'who2', error: 'not_signed_in' })
+    expect(reply('after')).toEqual({ id: 'after', error: 'not_signed_in' })
+  })
+
+  it('answers the new person on a page that starts over with a new signer', async () => {
+    const t = setup(otherSignIn, { pubkey: otherPubkey, secretKey: other })
+    await t.frame.handle({ id: 'who', method: 'get_public_key' }, PEEK)
+    await t.frame.handle(signRequest('after'), PEEK)
+    const [who, signed] = t.posts.map((p) => p.reply)
+    expect(who).toEqual({ id: 'who', result: otherPubkey })
     expect(signed && 'result' in signed && JSON.parse(signed.result).pubkey).toBe(otherPubkey)
+  })
+
+  it('binds a page whose first request was held to the person it was held for, not to who signed in meanwhile', async () => {
+    const t = setup(signIn, undefined)
+    await t.frame.handle(signRequest('held'), PEEK) // locked: held for the first person
+    t.next(otherSignIn)
+    t.open({ pubkey: otherPubkey, secretKey: other })
+    await t.frame.check() // the retry finds the second person and refuses it
+    await t.frame.handle(signRequest('next'), PEEK)
+    expect(t.posts.map((p) => p.reply)).toContainEqual({ id: 'next', error: 'not_signed_in' })
   })
 
   it('still answers ping after the switch, so the app does not take it for a silent signer', async () => {
