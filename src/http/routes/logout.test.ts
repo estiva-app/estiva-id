@@ -144,6 +144,7 @@ describe('GET /logout, for a person whose key opens on the device (PEEKS-20)', (
     const response = await logout(logoutUrl(), cookie)
     expect(response.status).toBe(200)
     expect(response.headers.get('clear-site-data')).toBe('"storage"')
+    expect(response.headers.get('cache-control')).toBe('no-store')
     const page = await response.text()
     expect(page).toContain(`new BroadcastChannel(${JSON.stringify(DEVICE_KEY_CHANNEL)})`)
     expect(page).toContain(`location.replace(${JSON.stringify(`${REDIRECT}?state=opaque-state`)})`)

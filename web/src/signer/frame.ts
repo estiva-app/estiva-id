@@ -158,6 +158,8 @@ export class SignerFrame {
       this.toldSwitched = true
       this.deps.post({ error: 'not_signed_in' }, this.answered)
     }
+    // The app's person is signed in again: a later switch away is told again.
+    if (this.answeredAs === found.limits.pubkey) this.toldSwitched = false
     const key = await this.deps.openKey()
     if (key && key.pubkey !== found.limits.pubkey) await this.deps.wipe()
     await this.retryHeld()

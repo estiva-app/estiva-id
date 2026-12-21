@@ -310,6 +310,18 @@ describe('another person signs in while the app is open (PEEKS-20)', () => {
     expect(t.posts.filter((p) => !('id' in p.reply))).toHaveLength(1)
   })
 
+  it('tells again when the first person signed back in and then the second signed in once more', async () => {
+    const t = await switched()
+    await t.frame.check() // to the second person: told
+    t.next(signIn)
+    t.open({ pubkey, secretKey })
+    await t.frame.check() // the first person is back
+    t.next(otherSignIn)
+    t.open({ pubkey: otherPubkey, secretKey: other })
+    await t.frame.check() // and away again
+    expect(t.posts.filter((p) => !('id' in p.reply))).toHaveLength(2)
+  })
+
   it('refuses a signature, an encryption and a decryption as signed out, and signs nothing as the new person', async () => {
     const t = await switched()
     await t.frame.check()

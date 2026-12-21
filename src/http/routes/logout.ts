@@ -146,7 +146,11 @@ export function logoutRoutes(): Hono<AppEnv> {
     // Where a key was wiped, the signers in the person's other app tabs are told on the way through, so those apps
     // show their sign-in screen at once rather than at their signer's next check (PEEKS-20; SPEC §4.4). A redirect
     // runs no page of ours, so this one says it and goes on to the app.
-    if (wipesKey) return c.html(signedOutPage(target.toString()))
+    if (wipesKey) {
+      // Never kept: a replayed copy would go on to the app without ending the session.
+      c.header('Cache-Control', 'no-store')
+      return c.html(signedOutPage(target.toString()))
+    }
     return c.redirect(target.toString(), 302)
   })
 
