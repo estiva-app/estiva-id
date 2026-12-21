@@ -7,12 +7,14 @@
  * reach, and a logout that `401`s when there is nothing to revoke turns a
  * double-click into an error page.
  */
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import { resetConfigForTests } from '../../config.js'
 import { closePool, query } from '../../db/pool.js'
 import { createSession, resolveSession } from '../../domain/sessions.js'
 import { createUserWithKey } from '../../domain/users.js'
 import { prepareDatabase, truncateAll } from '../../test/db.js'
 import { createApp } from '../app.js'
+import { DEVICE_KEY_CHANNEL, signedOutPage } from './logout.js'
 
 const app = createApp()
 
@@ -125,5 +127,32 @@ describe('GET /logout', () => {
     const response = await app.request('/.well-known/openid-configuration')
     const document = (await response.json()) as { end_session_endpoint?: string }
     expect(document.end_session_endpoint).toMatch(/\/logout$/)
+  })
+})
+
+describe('GET /logout, for a person whose key opens on the device (PEEKS-20)', () => {
+  beforeEach(() => {
+    process.env.DEVICE_KEYS = 'all'
+    resetConfigForTests()
+  })
+  afterEach(() => {
+    Reflect.deleteProperty(process.env, 'DEVICE_KEYS')
+    resetConfigForTests()
+  })
+
+  it('tells the signers on the browser, then goes on to the app with its state', async () => {
+    const response = await logout(logoutUrl(), cookie)
+    expect(response.status).toBe(200)
+    expect(response.headers.get('clear-site-data')).toBe('"storage"')
+    const page = await response.text()
+    expect(page).toContain(`new BroadcastChannel(${JSON.stringify(DEVICE_KEY_CHANNEL)})`)
+    expect(page).toContain(`location.replace(${JSON.stringify(`${REDIRECT}?state=opaque-state`)})`)
+    expect(await resolveSession(sessionToken)).toBeUndefined()
+  })
+
+  it('cannot be made to run script through the address it goes on to', () => {
+    const page = signedOutPage('https://ship.test/callback?x=</script><script>alert(1)</script>"')
+    expect(page).not.toContain('</script><script>alert(1)')
+    expect(page.match(/<script>/g)).toHaveLength(1)
   })
 })

@@ -270,7 +270,91 @@ describe('a request held while the key is locked', () => {
     t.next({ kind: 'signed-in', limits: { ...limits, pubkey: otherPubkey } })
     t.open({ pubkey: otherPubkey, secretKey: other })
     await t.frame.check()
-    expect(t.posts[1]).toEqual({ reply: { id: 'held', error: 'not_signed_in' }, origin: PEEK })
+    expect(t.posts).toContainEqual({ reply: { id: 'held', error: 'not_signed_in' }, origin: PEEK })
+    // Its only result is the first "locked" challenge, never a signature.
+    expect(
+      t.posts.filter((p) => 'result' in p.reply && p.reply.id === 'held').map((p) => p.reply),
+    ).toEqual([expect.objectContaining({ result: 'auth_url' })])
+  })
+})
+
+describe('another person signs in while the app is open (PEEKS-20)', () => {
+  const other = schnorr.utils.randomPrivateKey()
+  const otherPubkey = bytesToHex(schnorr.getPublicKey(other))
+  const otherSignIn: LimitsAnswer = {
+    kind: 'signed-in',
+    limits: { ...limits, pubkey: otherPubkey },
+  }
+
+  /** The app was answered as the first person; then the second signed in on this browser and opened their key. */
+  async function switched() {
+    const t = setup(signIn, { pubkey, secretKey })
+    await t.frame.handle({ id: 'who', method: 'get_public_key' }, PEEK)
+    await t.frame.handle(signRequest('before'), PEEK)
+    t.next(otherSignIn)
+    t.open({ pubkey: otherPubkey, secretKey: other })
+    return t
+  }
+
+  it('tells the app, unasked and with no id, when a check finds another person signed in', async () => {
+    const t = await switched()
+    await t.frame.check()
+    expect(t.posts.slice(2)).toEqual([{ reply: { error: 'not_signed_in' }, origin: PEEK }])
+  })
+
+  it('tells it once per switch, however many checks follow', async () => {
+    const t = await switched()
+    await t.frame.check()
+    t.advance(CHECK_EVERY_MS)
+    await t.frame.check()
+    expect(t.posts.filter((p) => !('id' in p.reply))).toHaveLength(1)
+  })
+
+  it('refuses a signature, an encryption and a decryption as signed out, and signs nothing as the new person', async () => {
+    const t = await switched()
+    await t.frame.check()
+    await t.frame.handle(signRequest('sign'), PEEK)
+    await t.frame.handle({ id: 'enc', method: 'nip44_encrypt', params: [pubkey, 'hi'] }, PEEK)
+    await t.frame.handle({ id: 'dec', method: 'nip44_decrypt', params: [pubkey, 'x'] }, PEEK)
+    // A request naming the new person is refused the same way: the app was never told it is them.
+    await t.frame.handle({ id: 'enc2', method: 'nip44_encrypt', params: [otherPubkey, 'hi'] }, PEEK)
+    const answers = t.posts.slice(3).map((p) => p.reply)
+    expect(answers).toEqual([
+      { id: 'sign', error: 'not_signed_in' },
+      { id: 'enc', error: 'not_signed_in' },
+      { id: 'dec', error: 'not_signed_in' },
+      { id: 'enc2', error: 'not_signed_in' },
+    ])
+  })
+
+  it('answers as the new person once the app asks who is signed in again', async () => {
+    const t = await switched()
+    await t.frame.check()
+    await t.frame.handle({ id: 'who2', method: 'get_public_key' }, PEEK)
+    await t.frame.handle(signRequest('after'), PEEK)
+    const reply = (id: string) => t.posts.find((p) => 'id' in p.reply && p.reply.id === id)?.reply
+    const [who, signed] = [reply('who2'), reply('after')]
+    expect(who).toEqual({ id: 'who2', result: otherPubkey })
+    expect(signed && 'result' in signed && JSON.parse(signed.result).pubkey).toBe(otherPubkey)
+  })
+
+  it('still answers ping after the switch, so the app does not take it for a silent signer', async () => {
+    const t = await switched()
+    await t.frame.check()
+    await t.frame.handle({ id: 'p', method: 'ping' }, PEEK)
+    expect(t.posts.at(-1)?.reply).toEqual({ id: 'p', result: 'pong' })
+  })
+
+  it('refuses at once, before any check, a request made after the switch was already known', async () => {
+    // An app that never asked get_public_key is answered as the person of its first signature.
+    const t = setup(signIn, { pubkey, secretKey })
+    await t.frame.handle(signRequest('first'), PEEK)
+    t.next(otherSignIn)
+    t.open({ pubkey: otherPubkey, secretKey: other })
+    t.advance(CHECK_EVERY_MS) // the next request checks first, and finds the second person
+    await t.frame.handle(signRequest('second'), PEEK)
+    expect(t.posts.map((p) => p.reply)).toContainEqual({ id: 'second', error: 'not_signed_in' })
+    expect(t.posts.some((p) => 'result' in p.reply && p.reply.id === 'second')).toBe(false)
   })
 })
 

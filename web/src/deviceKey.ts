@@ -412,6 +412,7 @@ async function writeTogether(ops: (store: IDBObjectStore) => void): Promise<void
  * the key opened or was wiped: the signer in an app's frame answers the
  * request it held as "locked" as soon as the Continue card opens the key.
  */
+// The server's sign-out page posts on it too (src/http/routes/logout.ts, DEVICE_KEY_CHANNEL): rename both together.
 const CHANNEL = 'estiva-device-key'
 
 // --- Remembered by this phone (PEEKS-6) -----------------------------------------

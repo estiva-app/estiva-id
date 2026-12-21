@@ -51,6 +51,24 @@ import { badRequest } from '../../errors.js'
 import type { AppEnv } from '../app.js'
 import { DEVICE_HALF_COOKIE, DEVICE_HALF_PATH } from '../middleware/device-half.js'
 
+/** The channel Estiva ID's pages and its signer frames share on a browser (`web/src/deviceKey.ts`, `CHANNEL`). */
+export const DEVICE_KEY_CHANNEL = 'estiva-device-key'
+
+/**
+ * A page that tells the signers on this browser the sign-in changed, then goes on to `target` (already checked as
+ * the app's registered address). Without script it goes on all the same.
+ */
+export function signedOutPage(target: string): string {
+  // As a script string: no "</script>" can end it early.
+  const inScript = JSON.stringify(target).replace(/</g, '\\u003c')
+  const inAttribute = target.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;')
+  return `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="referrer" content="no-referrer"><title>Signed out</title>
+<noscript><meta http-equiv="refresh" content="0;url=${inAttribute}"></noscript></head><body>
+<script>try{var c=new BroadcastChannel(${JSON.stringify(DEVICE_KEY_CHANNEL)});c.postMessage('changed');c.close()}catch(e){}location.replace(${inScript})</script>
+</body></html>`
+}
+
 const requestSchema = z.object({
   client_id: z.string().min(1),
   post_logout_redirect_uri: z.string().url(),
@@ -108,9 +126,8 @@ export function logoutRoutes(): Hono<AppEnv> {
     // this only by a top-level navigation, which runs no page of ours, so the
     // browser is told to clear Estiva ID's storage on the way through. Only for
     // a person whose key opens on their device, so nobody else's is touched.
-    if (session && !session.delegate && (await deviceKeysFor(session.userId))) {
-      c.header('Clear-Site-Data', '"storage"')
-    }
+    const wipesKey = Boolean(session && !session.delegate && (await deviceKeysFor(session.userId)))
+    if (wipesKey) c.header('Clear-Site-Data', '"storage"')
 
     if (session) {
       await recordAudit({
@@ -126,6 +143,10 @@ export function logoutRoutes(): Hono<AppEnv> {
 
     const target = new URL(post_logout_redirect_uri)
     if (state) target.searchParams.set('state', state)
+    // Where a key was wiped, the signers in the person's other app tabs are told on the way through, so those apps
+    // show their sign-in screen at once rather than at their signer's next check (PEEKS-20; SPEC §4.4). A redirect
+    // runs no page of ours, so this one says it and goes on to the app.
+    if (wipesKey) return c.html(signedOutPage(target.toString()))
     return c.redirect(target.toString(), 302)
   })
 
