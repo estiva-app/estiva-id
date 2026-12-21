@@ -7,12 +7,14 @@
  * reach, and a logout that `401`s when there is nothing to revoke turns a
  * double-click into an error page.
  */
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import { resetConfigForTests } from '../../config.js'
 import { closePool, query } from '../../db/pool.js'
 import { createSession, resolveSession } from '../../domain/sessions.js'
 import { createUserWithKey } from '../../domain/users.js'
 import { prepareDatabase, truncateAll } from '../../test/db.js'
 import { createApp } from '../app.js'
+import { DEVICE_KEY_CHANNEL, signedOutPage } from './logout.js'
 
 const app = createApp()
 
@@ -125,5 +127,45 @@ describe('GET /logout', () => {
     const response = await app.request('/.well-known/openid-configuration')
     const document = (await response.json()) as { end_session_endpoint?: string }
     expect(document.end_session_endpoint).toMatch(/\/logout$/)
+  })
+})
+
+describe('GET /logout, for a person whose key opens on the device (PEEKS-20)', () => {
+  beforeEach(() => {
+    process.env.DEVICE_KEYS = 'all'
+    resetConfigForTests()
+  })
+  afterEach(() => {
+    Reflect.deleteProperty(process.env, 'DEVICE_KEYS')
+    resetConfigForTests()
+  })
+
+  it('tells the signers on the browser, then goes on to the app with its state', async () => {
+    const response = await logout(logoutUrl(), cookie)
+    expect(response.status).toBe(200)
+    expect(response.headers.get('clear-site-data')).toBe('"storage"')
+    expect(response.headers.get('cache-control')).toBe('no-store')
+    const page = await response.text()
+    expect(page).toContain(`new BroadcastChannel(${JSON.stringify(DEVICE_KEY_CHANNEL)})`)
+    expect(page).toContain(`location.replace(${JSON.stringify(`${REDIRECT}?state=opaque-state`)})`)
+    expect(await resolveSession(sessionToken)).toBeUndefined()
+  })
+
+  it('leaves the person’s key and their open apps alone when their agent’s session signs out', async () => {
+    const agent = await createSession({
+      userId: ada.id,
+      delegate: { clientId: CLIENT, tag: 'Ada’s Claude' },
+    })
+    const response = await logout(logoutUrl(), `estiva_id_session=${agent.token}`)
+    expect(response.status).toBe(302)
+    expect(response.headers.get('clear-site-data')).toBeNull()
+    expect(await response.text()).not.toContain('BroadcastChannel')
+  })
+
+  it('cannot be made to run script through the address it goes on to', () => {
+    const page = signedOutPage('https://ship.test/callback?x=</script><script>alert(1)</script>"')
+    expect(page).not.toContain('</script><script>alert(1)')
+    // One script element, the page's own, however the address spells its tags.
+    expect(page.toLowerCase().split('<script').length - 1).toBe(1)
   })
 })

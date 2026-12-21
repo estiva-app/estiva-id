@@ -34,7 +34,7 @@ import {
   listOwnBots,
   logout,
 } from './api'
-import { openPubkey, wipe as wipeKey } from './deviceKey'
+import { announce, openPubkey, wipe as wipeKey } from './deviceKey'
 import { reportFailure } from './errorReports'
 
 /** The account could not be read: the same line as before, and reported (PROD-5). */
@@ -119,6 +119,9 @@ export function App() {
       // A key left open here for someone else goes (7c249c6b).
       const held = await openPubkey()
       if (held && held !== me.pubkey) await wipeKey()
+      // Someone may have just signed in here in another person's place: every app's signer on this browser checks
+      // now, rather than at its next interval (PEEKS-20). One sign-in check per open app; nothing else.
+      else announce()
       setState({
         kind: 'ready',
         me,
@@ -208,6 +211,8 @@ export function App() {
       onClick={async () => {
         await wipeKey()
         await logout()
+        // The wipe told the signers before the sign-out reached the server: told again, they find it ended (PEEKS-20).
+        announce()
         setState({ kind: 'signed-out' })
       }}
     >

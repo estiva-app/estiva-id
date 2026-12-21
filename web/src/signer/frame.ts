@@ -30,6 +30,12 @@ import {
 /** How often the sign-in is checked, and how old a check may be when a request is answered. */
 export const CHECK_EVERY_MS = 3 * 60_000
 
+/**
+ * The requests answered as a person: who they are, signing and encrypting. A page is answered as one person for
+ * its whole life (NIP-46: a connection is one person's); `connect` and `ping` are not answered as anyone.
+ */
+const ACTS_AS_PERSON = new Set(['get_public_key', 'sign_event', 'nip44_encrypt', 'nip44_decrypt'])
+
 /** A "signed out" this old is checked again before it refuses a request: the person may have signed back in. */
 export const RECHECK_SIGNED_OUT_MS = 10_000
 
@@ -67,6 +73,14 @@ export class SignerFrame {
   private checkedAt = Number.NEGATIVE_INFINITY
   /** The app that framed this page, once it has been answered as a registered app: who hears the sign-in end. */
   private answered: string | undefined
+  /**
+   * The person this page first answered the app as (its `get_public_key`, signature or encryption): the only person
+   * it answers as for that app (PEEKS-20; Miky, 21 Dec 2026). While another person is signed in, each such request
+   * is refused as `not_signed_in`; the app starts over with a new page of this signer.
+   */
+  private answeredAs: string | undefined
+  /** Whether the app has heard, unasked, that the person it was answered as is no longer the one signed in. */
+  private toldSwitched = false
 
   constructor(private readonly deps: FrameDeps) {}
 
@@ -137,6 +151,18 @@ export class SignerFrame {
       return
     }
     this.signIn = { state: 'signed-in', limits: found.limits }
+    // Another person signed in in the app's person's place: that sign-in has ended too (SPEC §4.3), once per switch.
+    if (
+      this.answered &&
+      this.answeredAs &&
+      this.answeredAs !== found.limits.pubkey &&
+      !this.toldSwitched
+    ) {
+      this.toldSwitched = true
+      this.deps.post({ error: 'not_signed_in' }, this.answered)
+    }
+    // The app's person is signed in again: a later switch away is told again.
+    if (this.answeredAs === found.limits.pubkey) this.toldSwitched = false
     const key = await this.deps.openKey()
     if (key && key.pubkey !== found.limits.pubkey) await this.deps.wipe()
     await this.retryHeld()
@@ -169,6 +195,16 @@ export class SignerFrame {
     const app = appAt(this.signIn, origin)
     if (!app) return // not a registered app: no answer at all
     this.answered = origin
+    if (ACTS_AS_PERSON.has(request.method)) {
+      // A held request binds the page to the person it was held for, not to whoever is signed in by its retry.
+      this.answeredAs ??= heldFor ?? limits.pubkey
+      if (this.answeredAs !== limits.pubkey) {
+        // Never as the person signed in since, and not even who that is: the page starts over with a new signer
+        // (PEEKS-20; Miky, 21 Dec 2026). Every sign-in in Peek, Ship and Leaf loads one, via Estiva ID and back.
+        this.deps.post({ id: request.id, error: 'not_signed_in' }, origin)
+        return
+      }
+    }
     if (heldFor !== undefined && heldFor !== limits.pubkey) {
       // Another person signed in while it waited: the app asked for someone else.
       this.deps.post({ id: request.id, error: 'not_signed_in' }, origin)
