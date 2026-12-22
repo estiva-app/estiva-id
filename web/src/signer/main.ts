@@ -68,7 +68,7 @@ if (rememberFrame) {
     // A key that opens again ends the trouble: a later card carries no stale reason.
     openKey: async () => {
       const key = await openSecret()
-      if (key) lost = undefined
+      if (key && key !== 'no-answer') lost = undefined
       return key
     },
     wipe,

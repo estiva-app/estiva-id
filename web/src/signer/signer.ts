@@ -62,11 +62,13 @@ export interface OpenKey {
 }
 
 export interface SignerDeps {
-  /** The open key on this browser, if any. */
-  openKey: () => Promise<OpenKey | undefined>
+  /** The open key on this browser, if any; `'no-answer'` while its store has not said (PEE-107). */
+  openKey: () => Promise<OpenKey | 'no-answer' | undefined>
   /** Where an app sends the person to open the key. */
   unlockUrl: (app: SignerApp) => string
 }
+
+type Answer = { reply: Reply; waiting: boolean } | { reply?: undefined; waiting: true }
 
 const refuse = (id: string, error: string, message?: string): Reply =>
   message ? { id, error, message } : { id, error }
@@ -107,14 +109,15 @@ export function appAt(signIn: SignIn, origin: string): SignerApp | undefined {
 
 /**
  * Answer one request from `app`. Returns `waiting` with the challenge when the
- * key is not open; the caller answers the request again once it is.
+ * key is not open, and `waiting` with no reply while nobody knows whether it
+ * is; the caller answers the request again later.
  */
 export async function answer(
   request: Request,
   app: SignerApp,
   limits: Limits,
   deps: SignerDeps,
-): Promise<{ reply: Reply; waiting: boolean }> {
+): Promise<Answer> {
   const { id, method } = request
   const params = request.params ?? []
   const done = (reply: Reply) => ({ reply, waiting: false })
@@ -137,7 +140,7 @@ export async function answer(
       )
       if (!decision.allowed) return done(refuse(id, decision.reason, decision.message))
       const key = await keyFor(limits, deps)
-      if (!key) return locked(id, app, limits, deps)
+      if (!key || key === 'no-answer') return locked(id, app, limits, deps, key)
       return done({ id, result: JSON.stringify(signEvent(template, key.secretKey)) })
     }
     case 'nip44_encrypt':
@@ -154,7 +157,7 @@ export async function answer(
         return done(refuse(id, 'peer_not_allowed', 'Only your own data is encrypted here'))
       }
       const key = await keyFor(limits, deps)
-      if (!key) return locked(id, app, limits, deps)
+      if (!key || key === 'no-answer') return locked(id, app, limits, deps, key)
       if (method === 'nip44_encrypt') {
         const bytes = new TextEncoder().encode(text).length
         if (bytes < 1 || bytes > 65535) {
@@ -176,23 +179,36 @@ export async function answer(
 }
 
 /** The open key, only if it is the signed-in person's, and they signed in themselves. */
-async function keyFor(limits: Limits, deps: SignerDeps): Promise<OpenKey | undefined> {
+async function keyFor(
+  limits: Limits,
+  deps: SignerDeps,
+): Promise<OpenKey | 'no-answer' | undefined> {
   if (limits.delegated) return undefined
   const key = await deps.openKey()
+  if (key === 'no-answer') return key
   return key && key.pubkey === limits.pubkey ? key : undefined
 }
 
 /**
  * No open key: NIP-46's challenge, or, for a person whose key does not open on
  * devices yet or whose bot is asking, `not_on_device`, on which the app keeps
- * asking `/sign`.
+ * asking `/sign`. While the key's store has not answered, nothing is said: the
+ * app reads silence as "unreachable" and waits (SPEC §4.3), where a challenge
+ * would ask for a tap nobody needs.
  */
-function locked(id: string, app: SignerApp, limits: Limits, deps: SignerDeps) {
+function locked(
+  id: string,
+  app: SignerApp,
+  limits: Limits,
+  deps: SignerDeps,
+  key: 'no-answer' | undefined,
+): Answer {
   if (!limits.deviceKeys || limits.delegated) {
     return {
       reply: refuse(id, 'not_on_device', 'This key does not open on devices yet'),
       waiting: false,
     }
   }
+  if (key === 'no-answer') return { waiting: true }
   return { reply: { id, result: 'auth_url', error: deps.unlockUrl(app) } as Reply, waiting: true }
 }

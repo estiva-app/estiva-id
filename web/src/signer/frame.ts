@@ -36,6 +36,15 @@ export const CHECK_EVERY_MS = 3 * 60_000
  */
 const ACTS_AS_PERSON = new Set(['get_public_key', 'sign_event', 'nip44_encrypt', 'nip44_decrypt'])
 
+/** How soon a key store that did not answer is read again (PEE-107). */
+export const READ_AGAIN_MS = 1_000
+
+/**
+ * How long a request nobody was told about is kept while the store stays silent. The app gives up before this (30 s,
+ * and 15 s more after it loads this page again), so a later answer would reach nobody.
+ */
+export const KEEP_UNTOLD_MS = 60_000
+
 /** A "signed out" this old is checked again before it refuses a request: the person may have signed back in. */
 export const RECHECK_SIGNED_OUT_MS = 10_000
 
@@ -52,7 +61,7 @@ export interface SignedOutNotice {
 
 export interface FrameDeps {
   fetchLimits: () => Promise<LimitsAnswer>
-  openKey: () => Promise<OpenKey | undefined>
+  openKey: () => Promise<OpenKey | 'no-answer' | undefined>
   wipe: (half?: string | null) => Promise<void>
   unlockUrl: (appName: string) => string
   /** Send a reply, or the unasked notice, to the app at `origin`. */
@@ -65,6 +74,12 @@ interface Held {
   origin: string
   /** Who was signed in when it was held: it is never answered as anyone else. */
   pubkey: string
+  /** When it was first held. */
+  since: number
+  /** Whether the app was sent the challenge: once, never again. */
+  told: boolean
+  /** Whether the key's store did not answer when it was last tried: it is read again soon. */
+  silent: boolean
 }
 
 export class SignerFrame {
@@ -178,6 +193,8 @@ export class SignerFrame {
 
   private async dropOtherKey(pubkey: string): Promise<void> {
     const key = await this.deps.openKey()
+    // Not known yet whose key it is: it signs for nobody but its own person anyway (`keyFor`).
+    if (key === 'no-answer') return
     // The key alone: the phone's half may be the new person's, and an old one opens nothing for them.
     if (key && key.pubkey !== pubkey) await this.deps.wipe(null)
   }
@@ -186,29 +203,60 @@ export class SignerFrame {
   async retryHeld(): Promise<void> {
     const held = this.held
     this.held = []
-    for (const { request, origin, pubkey } of held) await this.handle(request, origin, pubkey)
+    for (let next = held.shift(); next; next = held.shift()) {
+      const silent = await this.attempt(next.request, next.origin, next)
+      if (!silent) continue
+      // The store is silent for all of them: each would wait out its own read, one after another.
+      this.held.push(...held.map((rest) => ({ ...rest, silent: true })))
+      return
+    }
+  }
+
+  private reading = false
+
+  /** While a held request waits on a store that did not answer, the store is read again, and the request with it. */
+  private async readAgain(): Promise<void> {
+    if (this.reading) return
+    this.reading = true
+    try {
+      while (this.held.some((held) => held.silent)) {
+        await new Promise((resolve) => setTimeout(resolve, READ_AGAIN_MS))
+        this.held = this.held.filter(
+          (held) => held.told || this.now() - held.since < KEEP_UNTOLD_MS,
+        )
+        if (this.held.some((held) => held.silent)) await this.retryHeld()
+      }
+    } finally {
+      this.reading = false
+    }
+  }
+
+  /** One request from the page that framed this one. */
+  async handle(request: Request, origin: string): Promise<void> {
+    await this.attempt(request, origin)
   }
 
   /**
-   * One request from the page that framed this one. `heldFor` marks a held
-   * request being retried, with who it was held for: it is answered only once
-   * the key opens, never challenged twice, and never as another person.
+   * Answer a request, or hold it. `before` is a held request being retried: it
+   * is never challenged twice, and never answered as another person. True when
+   * the key's store did not answer.
    */
-  async handle(request: Request, origin: string, heldFor?: string): Promise<void> {
+  private async attempt(request: Request, origin: string, before?: Held): Promise<boolean> {
+    const heldFor = before?.pubkey
     if (heldFor === undefined && this.stale()) await this.check()
     if (heldFor === undefined) await this.settling?.catch(() => undefined)
     if (this.signIn.state === 'unknown') {
       // Never known who is signed in (offline from the start): no answer, and
       // the app keeps asking Estiva ID.
-      return
+      return false
     }
     if (this.signIn.state === 'signed-out') {
       this.deps.post({ id: request.id, error: 'not_signed_in' }, origin)
-      return
+      return false
     }
     const { limits } = this.signIn
     const app = appAt(this.signIn, origin)
-    if (!app) return // not a registered app: no answer at all
+    if (!app) return false // not a registered app: no answer at all
     this.answered = origin
     if (ACTS_AS_PERSON.has(request.method)) {
       // A held request binds the page to the person it was held for, not to whoever is signed in by its retry.
@@ -217,22 +265,34 @@ export class SignerFrame {
         // Never as the person signed in since, and not even who that is: the page starts over with a new signer
         // (PEEKS-20; Miky, 21 Dec 2026). Every sign-in in Peek, Ship and Leaf loads one, via Estiva ID and back.
         this.deps.post({ id: request.id, error: 'not_signed_in' }, origin)
-        return
+        return false
       }
     }
     if (heldFor !== undefined && heldFor !== limits.pubkey) {
       // Another person signed in while it waited: the app asked for someone else.
       this.deps.post({ id: request.id, error: 'not_signed_in' }, origin)
-      return
+      return false
     }
     const { reply, waiting } = await answer(request, app, limits, {
       openKey: this.deps.openKey,
       unlockUrl: (a) => this.deps.unlockUrl(a.name.replace(/^Estiva /, '')),
     })
     if (waiting) {
-      this.held.push({ request, origin, pubkey: limits.pubkey })
-      if (heldFor !== undefined) return
+      this.held.push({
+        request,
+        origin,
+        pubkey: limits.pubkey,
+        since: before?.since ?? this.now(),
+        told: before?.told === true || reply !== undefined,
+        silent: reply === undefined,
+      })
+      if (reply === undefined) {
+        void this.readAgain().catch(() => undefined)
+        return true
+      }
+      if (before?.told) return false
     }
     this.deps.post(reply, origin)
+    return false
   }
 }

@@ -104,6 +104,13 @@ function framed(
   vi.stubGlobal('fetch', server.fetch)
 }
 
+type Opened = Awaited<ReturnType<typeof import('./deviceKey')['openSecret']>>
+/** The key a read gave; a store that did not answer is a failure here. */
+function key(opened: Opened) {
+  if (opened === 'no-answer') throw new Error('the store did not answer')
+  return opened
+}
+
 /** The signer's module as a fresh page loads it. */
 async function signerPage() {
   vi.resetModules()
@@ -124,13 +131,13 @@ describe('the key, after Safari quits', () => {
     framed(SAFARI, cookies, memoryStore(), server)
     const first = await signerPage()
     await first.keep(secretKey)
-    expect((await first.openSecret())?.pubkey).toBe(pubkey)
+    expect(key(await first.openSecret())?.pubkey).toBe(pubkey)
     await vi.waitFor(() => expect(cookies.estiva_half).toBeDefined())
 
     // Safari quits: the frame's storage is new and empty, the cookie stays.
     const afterQuit = memoryStore()
     framed(SAFARI, cookies, afterQuit, server)
-    const opened = await (await signerPage()).openSecret()
+    const opened = key(await (await signerPage()).openSecret())
     expect(opened?.pubkey).toBe(pubkey)
     expect(bytesToHex(opened?.secretKey ?? new Uint8Array())).toBe(bytesToHex(secretKey))
     expect(afterQuit.data.has('current')).toBe(true)
@@ -201,7 +208,7 @@ describe('one tap on Estiva ID’s own page (PEEKS-24)', () => {
     await signedInByTap(cookies, server)
 
     framed(SAFARI, cookies, memoryStore(), server)
-    expect((await (await signerPage()).openSecret())?.pubkey).toBe(pubkey)
+    expect(key(await (await signerPage()).openSecret())?.pubkey).toBe(pubkey)
   })
 
   it('replaces a half left by an earlier sign-in, whose copy is gone', async () => {
@@ -212,7 +219,7 @@ describe('one tap on Estiva ID’s own page (PEEKS-24)', () => {
     await signedInByTap(cookies, server)
 
     framed(SAFARI, cookies, memoryStore(), server)
-    expect((await (await signerPage()).openSecret())?.pubkey).toBe(pubkey)
+    expect(key(await (await signerPage()).openSecret())?.pubkey).toBe(pubkey)
   })
 
   it('survives another open app that was still asking with the old half', async () => {
@@ -252,7 +259,7 @@ describe('on a browser that keeps the frame’s storage', () => {
     framed(CHROME, cookies, memoryStore(), server)
     const page = await signerPage()
     await page.keep(secretKey)
-    expect((await page.openSecret())?.pubkey).toBe(pubkey)
+    expect(key(await page.openSecret())?.pubkey).toBe(pubkey)
     expect(server.sent).toEqual([])
     expect(cookies).toEqual({})
   })
@@ -304,7 +311,7 @@ describe('an app that was open before the new sign-in (PEEKS-24)', () => {
       },
     }))
     expect(cookies.estiva_half).toBe(half)
-    expect((await page.openSecret())?.pubkey).toBe(second)
+    expect(key(await page.openSecret())?.pubkey).toBe(second)
   })
 
   it('leaves the new half alone when it hears late that the earlier sign-in ended', async () => {

@@ -225,9 +225,16 @@ export async function keep(secretKey: Uint8Array): Promise<string> {
 /**
  * The open key itself, for the signer page (deabcb2d) and nothing else: the
  * one place on this origin that signs with it. Undefined when none is open.
+ *
+ * `'no-answer'` when the store said nothing in time: a loaded computer can take
+ * seconds to open it, and the key is most likely there (PEE-107: Edge, 18 Dec
+ * 2026, asked for a passkey tap it did not need). Never the same as "no key".
  */
-export async function openSecret(): Promise<{ pubkey: string; secretKey: Uint8Array } | undefined> {
+export async function openSecret(): Promise<
+  { pubkey: string; secretKey: Uint8Array } | 'no-answer' | undefined
+> {
   const found = await readKeyAndMark()
+  if (found.silent) return 'no-answer'
   if (found.failed) {
     // The store would not open or be read, twice: said, never taken for "no key".
     reportTrouble(`${found.failed.at}-failed-${errorKind(found.failed.error)}`)
@@ -277,6 +284,8 @@ interface KeyRead {
   unreadable?: boolean
   /** The store could not be opened or read: never the same as "no key". */
   failed?: { at: 'open' | 'read'; error: unknown }
+  /** The store has not answered yet, neither way. */
+  silent?: true
 }
 
 /** Before the one retry of a failed read: iOS Safari's lost IndexedDB connection comes back on a fresh one. */
@@ -284,25 +293,21 @@ const RETRY_READ_MS = 300
 
 /**
  * The key and its note, read in one transaction so another tab's keep() is
- * seen whole or not at all. A failed open or read is tried once more.
+ * seen whole or not at all. A failed or unanswered read is tried once more.
  */
 async function readKeyAndMark(): Promise<KeyRead> {
   const first = await readInTime()
-  if (!first.failed) return first
+  if (!first.failed && !first.silent) return first
   await new Promise((resolve) => setTimeout(resolve, RETRY_READ_MS))
   return readInTime()
 }
 
-/** WebKit's open can hang, answering neither way: the signer must still answer the app. */
+/** An open can hang (WebKit) or take long (a loaded computer): the signer goes on with its checks meanwhile. */
 const READ_WITHIN_MS = 3_000
 
 function readInTime(): Promise<KeyRead> {
   return new Promise((resolve) => {
-    const timer = setTimeout(
-      () =>
-        resolve({ failed: { at: 'open', error: new DOMException('no answer', 'TimeoutError') } }),
-      READ_WITHIN_MS,
-    )
+    const timer = setTimeout(() => resolve({ silent: true }), READ_WITHIN_MS)
     void readOnce().then((read) => {
       clearTimeout(timer)
       resolve(read)
@@ -538,7 +543,7 @@ export async function rememberThisPhone(): Promise<void> {
   if (!wipesOnQuit()) return
   remembered = true
   const open = await openSecret()
-  if (!open) return
+  if (!open || open === 'no-answer') return
   try {
     await remember(open.secretKey, true)
   } finally {

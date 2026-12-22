@@ -6,12 +6,14 @@
  */
 import { schnorr } from '@noble/curves/secp256k1'
 import { bytesToHex } from '@noble/hashes/utils'
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { SignerApp } from '../../../src/domain/signer-apps'
 import {
   CHECK_EVERY_MS,
   type FrameDeps,
+  KEEP_UNTOLD_MS,
   type LimitsAnswer,
+  READ_AGAIN_MS,
   RECHECK_SIGNED_OUT_MS,
   type SignedOutNotice,
   SignerFrame,
@@ -39,7 +41,7 @@ const limits: Limits = {
   apps: [peek],
 }
 
-function setup(first: LimitsAnswer, open: OpenKey | undefined) {
+function setup(first: LimitsAnswer, open: OpenKey | 'no-answer' | undefined) {
   let answerNext = first
   let key = open
   let clock = 1_000_000
@@ -62,7 +64,7 @@ function setup(first: LimitsAnswer, open: OpenKey | undefined) {
     next: (a: LimitsAnswer) => {
       answerNext = a
     },
-    open: (k: OpenKey | undefined) => {
+    open: (k: OpenKey | 'no-answer' | undefined) => {
       key = k
     },
     advance: (ms: number) => {
@@ -421,6 +423,84 @@ describe('another person signs in while the app is open (PEEKS-20)', () => {
     await t.frame.handle(signRequest('second'), PEEK)
     expect(t.posts.map((p) => p.reply)).toContainEqual({ id: 'second', error: 'not_signed_in' })
     expect(t.posts.some((p) => 'result' in p.reply && p.reply.id === 'second')).toBe(false)
+  })
+})
+
+describe('the key’s store does not answer (PEE-107)', () => {
+  beforeEach(() => {
+    vi.useFakeTimers()
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('asks for no tap, and signs once the store answers with the key', async () => {
+    const t = setup(signIn, 'no-answer')
+    await t.frame.check()
+    await t.frame.handle(signRequest(), PEEK)
+    await vi.advanceTimersByTimeAsync(3 * READ_AGAIN_MS)
+    expect(t.posts).toEqual([])
+    t.open({ pubkey, secretKey })
+    await vi.advanceTimersByTimeAsync(READ_AGAIN_MS)
+    expect(t.posts).toHaveLength(1)
+    expect(t.posts[0]?.reply).toMatchObject({ id: 'r1', result: expect.any(String) })
+    expect(t.posts[0]?.reply).not.toMatchObject({ result: 'auth_url' })
+  })
+
+  it('asks for the tap, once, when the store answers that there is no key', async () => {
+    const t = setup(signIn, 'no-answer')
+    await t.frame.check()
+    await t.frame.handle(signRequest(), PEEK)
+    t.open(undefined)
+    await vi.advanceTimersByTimeAsync(5 * READ_AGAIN_MS)
+    await t.frame.check()
+    expect(t.posts.map((p) => p.reply)).toEqual([
+      { id: 'r1', result: 'auth_url', error: 'https://id.estiva.app/unlock?app=Peek' },
+    ])
+  })
+
+  it('answers every held request, in order, after the store was silent for the first', async () => {
+    const t = setup(signIn, 'no-answer')
+    await t.frame.check()
+    for (const id of ['a', 'b', 'c']) await t.frame.handle(signRequest(id), PEEK)
+    await vi.advanceTimersByTimeAsync(READ_AGAIN_MS)
+    t.open({ pubkey, secretKey })
+    await vi.advanceTimersByTimeAsync(READ_AGAIN_MS)
+    expect(t.posts.map((p) => (p.reply as { id: string }).id).sort()).toEqual(['a', 'b', 'c'])
+  })
+
+  it('answers a request already waiting on the card, though the store was silent when the card opened the key', async () => {
+    const t = setup(signIn, undefined)
+    await t.frame.check()
+    await t.frame.handle(signRequest(), PEEK)
+    t.open('no-answer')
+    await t.frame.check()
+    t.open({ pubkey, secretKey })
+    await vi.advanceTimersByTimeAsync(READ_AGAIN_MS)
+    expect(t.posts).toHaveLength(2)
+    expect(t.posts[0]?.reply).toMatchObject({ result: 'auth_url' })
+    expect(t.posts[1]?.reply).not.toMatchObject({ result: 'auth_url' })
+  })
+
+  it('still tells the app when the sign-in ends meanwhile', async () => {
+    const t = setup(signIn, 'no-answer')
+    await t.frame.check()
+    await t.frame.handle(signRequest(), PEEK)
+    t.next({ kind: 'signed-out' })
+    await t.frame.check()
+    expect(t.posts.map((p) => p.reply)).toContainEqual({ id: 'r1', error: 'not_signed_in' })
+  })
+
+  it('stops reading for a request the app has long given up on', async () => {
+    const t = setup(signIn, 'no-answer')
+    await t.frame.check()
+    await t.frame.handle(signRequest(), PEEK)
+    t.advance(KEEP_UNTOLD_MS)
+    await vi.advanceTimersByTimeAsync(READ_AGAIN_MS)
+    expect(vi.getTimerCount()).toBe(0)
+    t.open({ pubkey, secretKey })
+    await t.frame.check()
+    expect(t.posts).toEqual([])
   })
 })
 

@@ -3,7 +3,13 @@
  * person wrote, with the planted text gone and our code's own words kept.
  */
 import { describe, expect, it } from 'vitest'
-import { readBrowser, readScreen, scrubMessage } from './error-reports.js'
+import {
+  type ErrorReport,
+  readBrowser,
+  readScreen,
+  scrubMessage,
+  sentryEvent,
+} from './error-reports.js'
 
 describe('scrubMessage', () => {
   it.each([
@@ -160,5 +166,47 @@ describe('readBrowser', () => {
     ['curl/8.5.0', { name: 'Other' }],
   ])('%s', (ua, expected) => {
     expect(readBrowser(ua)).toEqual(expected)
+  })
+})
+
+describe('what an app tells about the key on the device (PEE-107)', () => {
+  const event = (message: string, over: Partial<ErrorReport> = {}) =>
+    sentryEvent(
+      {
+        app: 'estiva-peek',
+        release: 'abc',
+        how: 'error',
+        type: 'Error',
+        message,
+        frames: [],
+        screen: '/app/desk',
+        trail: [],
+        ...over,
+      },
+      'e1',
+      0,
+    )
+  const mechanism = (e: ReturnType<typeof event>) => e.exception.values[0]?.mechanism
+
+  it('marks a lost key handled, and groups it by its reason whatever the time since', () => {
+    const day = event('device key lost (gone-store), within a day')
+    const week = event('device key lost (gone-store), within a week')
+    expect(mechanism(day)).toEqual({ type: 'told-by-app', handled: true })
+    expect(day.fingerprint).toEqual(['device-key-lost', 'gone-store'])
+    expect(week.fingerprint).toEqual(day.fingerprint)
+    expect(event('device key lost (gone), within a day').fingerprint).not.toEqual(day.fingerprint)
+  })
+
+  it('marks a silent signer handled, grouped as before', () => {
+    const silent = event('device signer did not answer', { type: 'DeviceSignerSilent' })
+    expect(mechanism(silent)).toEqual({ type: 'told-by-app', handled: true })
+    expect(silent).not.toHaveProperty('fingerprint')
+  })
+
+  it('leaves a crash unhandled, even one that quotes those words', () => {
+    expect(mechanism(event('x is not a function'))).toEqual({ type: 'onerror', handled: false })
+    expect(mechanism(event('Error: device key lost (gone), within a day'))?.handled).toBe(false)
+    const rejected = event('device key lost (gone), within a day', { how: 'unhandled-rejection' })
+    expect(mechanism(rejected)?.handled).toBe(false)
   })
 })
