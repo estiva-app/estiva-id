@@ -17,7 +17,7 @@ import { ProfileCard } from './ProfileCard'
 import { SecurityCard } from './SecurityCard'
 import { SignIn } from './SignIn'
 import { Unlock } from './Unlock'
-import { returnTo } from './returnTo'
+import { afterSignIn, returnTo } from './returnTo'
 
 // The key test (PEEKS-1) is opened a few times on purpose, so its crypto stays
 // out of the account page's bundle.
@@ -164,11 +164,10 @@ export function App() {
       window.location.assign(next)
       return
     }
-    // Drop `?invite=…` and `?recover=…` from the address bar: both are spent,
-    // and leaving a bearer token in history and in every screenshot afterwards
-    // is careless. The recovery one matters more — it opens an existing account
-    // rather than an empty new one.
-    window.history.replaceState({}, '', window.location.pathname)
+    // The rest of the address stays: `/unlock` names the app to go back to, and
+    // the sign-in may have been asked for on the way there (f3bc9f7b).
+    const { pathname, search } = window.location
+    window.history.replaceState({}, '', pathname + afterSignIn(search))
     await load()
   }, [load])
 
