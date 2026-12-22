@@ -7,6 +7,7 @@
 import { schnorr } from '@noble/curves/secp256k1'
 import { bytesToHex } from '@noble/hashes/utils'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { type LimitsAnswer, SignerFrame } from './signer/frame'
 
 const SAFARI =
   'Mozilla/5.0 (iPhone; CPU iPhone OS 18_2 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.2 Mobile/15E148 Safari/604.1'
@@ -254,5 +255,113 @@ describe('on a browser that keeps the frame’s storage', () => {
     expect((await page.openSecret())?.pubkey).toBe(pubkey)
     expect(server.sent).toEqual([])
     expect(cookies).toEqual({})
+  })
+})
+
+describe('an app that was open before the new sign-in (PEEKS-24)', () => {
+  const NEW_HALF = `${'a'.repeat(32)}.${'A'.repeat(43)}`
+
+  /** The signer in that app's page, checking who is signed in. */
+  async function checks(fetchLimits: () => Promise<LimitsAnswer>) {
+    const page = await signerPage()
+    const signer = new SignerFrame({
+      fetchLimits,
+      openKey: page.openSecret,
+      wipe: page.wipe,
+      unlockUrl: () => '',
+      post: () => {},
+    })
+    await signer.check()
+    return page
+  }
+
+  it('drops the first person’s key and opens the second person’s, with no second tap', async () => {
+    const cookies: Record<string, string> = {}
+    const server = estivaId()
+    const ship = memoryStore()
+    framed(SAFARI, {}, ship, server)
+    await (await signerPage()).keep(secretKey)
+
+    // Another person signs in on this phone, which keeps their half.
+    const other = schnorr.utils.randomPrivateKey()
+    const second = bytesToHex(schnorr.getPublicKey(other))
+    framed(SAFARI, cookies, memoryStore(), server)
+    const peek = await signerPage()
+    await peek.keep(other)
+    await peek.openSecret()
+    await vi.waitFor(() => expect(cookies.estiva_half).toBeDefined())
+    const half = cookies.estiva_half
+
+    framed(SAFARI, cookies, ship, server)
+    const page = await checks(async () => ({
+      kind: 'signed-in',
+      limits: {
+        pubkey: second,
+        deviceKeys: true,
+        delegated: false,
+        deployment: { nip98UrlPrefixes: [], relayAuthUrls: [] },
+        apps: [],
+      },
+    }))
+    expect(cookies.estiva_half).toBe(half)
+    expect((await page.openSecret())?.pubkey).toBe(second)
+  })
+
+  it('leaves the new half alone when it hears late that the earlier sign-in ended', async () => {
+    const cookies: Record<string, string> = {}
+    framed(SAFARI, cookies, memoryStore(), estivaId())
+    const before = await signerPage()
+    await before.keep(secretKey)
+    await before.openSecret()
+    await vi.waitFor(() => expect(cookies.estiva_half).toBeDefined())
+    const asked = cookies.estiva_half ?? null
+
+    await checks(async () => {
+      cookies.estiva_half = NEW_HALF // signed in again while the answer was on its way
+      return { kind: 'signed-out', half: asked }
+    })
+    expect(cookies.estiva_half).toBe(NEW_HALF)
+  })
+
+  it.each([
+    ['brings its key back', 'GET'],
+    ['saves its own copy', 'PUT'],
+  ])('leaves the new half alone when it %s slowly', async (_, slow) => {
+    const cookies: Record<string, string> = {}
+    const server = estivaId()
+    const store = memoryStore()
+    framed(SAFARI, cookies, store, server)
+    const before = await signerPage()
+    await before.keep(secretKey)
+    if (slow === 'GET') {
+      await before.openSecret()
+      await vi.waitFor(() => expect(cookies.estiva_half).toBeDefined())
+    }
+
+    let answer = () => {}
+    const held = new Promise<void>((resolve) => {
+      answer = resolve
+    })
+    const out = new Promise<void>((sent) => {
+      framed(SAFARI, cookies, slow === 'GET' ? memoryStore() : store, {
+        ...server,
+        fetch: async (url, init) => {
+          const response = await server.fetch(url, init)
+          if ((init?.method ?? 'GET') === slow) {
+            sent()
+            await held
+          }
+          return response
+        },
+      })
+    })
+    const page = await signerPage()
+    const done = page.openSecret()
+    await out
+    cookies.estiva_half = NEW_HALF
+    answer()
+    await done
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(cookies.estiva_half).toBe(NEW_HALF)
   })
 })

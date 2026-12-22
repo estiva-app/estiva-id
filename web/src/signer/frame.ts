@@ -41,7 +41,8 @@ export const RECHECK_SIGNED_OUT_MS = 10_000
 
 export type LimitsAnswer =
   | { kind: 'signed-in'; limits: Limits }
-  | { kind: 'signed-out' }
+  /** `half`: the phone's half when this was asked, the only one a sign-out may drop (`wipe`). */
+  | { kind: 'signed-out'; half?: string | null }
   | { kind: 'unknown' }
 
 /** Told unasked when the sign-in ends: no id, since it answers no request (an app may send any id, "" included). */
@@ -52,7 +53,7 @@ export interface SignedOutNotice {
 export interface FrameDeps {
   fetchLimits: () => Promise<LimitsAnswer>
   openKey: () => Promise<OpenKey | undefined>
-  wipe: () => Promise<void>
+  wipe: (half?: string | null) => Promise<void>
   unlockUrl: (appName: string) => string
   /** Send a reply, or the unasked notice, to the app at `origin`. */
   post: (reply: Reply | SignedOutNotice, origin: string) => void
@@ -140,7 +141,7 @@ export class SignerFrame {
     if (found.kind === 'signed-out') {
       const ended = this.signIn.state === 'signed-in'
       this.signIn = { state: 'signed-out' }
-      await this.deps.wipe()
+      await this.deps.wipe(found.half)
       const held = this.held
       this.held = []
       for (const { request, origin } of held) {
@@ -163,9 +164,22 @@ export class SignerFrame {
     }
     // The app's person is signed in again: a later switch away is told again.
     if (this.answeredAs === found.limits.pubkey) this.toldSwitched = false
-    const key = await this.deps.openKey()
-    if (key && key.pubkey !== found.limits.pubkey) await this.deps.wipe()
+    this.settling = this.dropOtherKey(found.limits.pubkey)
+    try {
+      await this.settling
+    } finally {
+      this.settling = undefined
+    }
     await this.retryHeld()
+  }
+
+  /** While a key left by another person is being dropped: a request that arrives then waits, rather than ask for a tap. */
+  private settling: Promise<void> | undefined
+
+  private async dropOtherKey(pubkey: string): Promise<void> {
+    const key = await this.deps.openKey()
+    // The key alone: the phone's half may be the new person's, and an old one opens nothing for them.
+    if (key && key.pubkey !== pubkey) await this.deps.wipe(null)
   }
 
   /** The key may have opened: answer what was waiting on it. */
@@ -182,6 +196,7 @@ export class SignerFrame {
    */
   async handle(request: Request, origin: string, heldFor?: string): Promise<void> {
     if (heldFor === undefined && this.stale()) await this.check()
+    if (heldFor === undefined) await this.settling?.catch(() => undefined)
     if (this.signIn.state === 'unknown') {
       // Never known who is signed in (offline from the start): no answer, and
       // the app keeps asking Estiva ID.

@@ -8,6 +8,7 @@
  */
 import {
   type KeyTrouble,
+  keptHalf,
   onKeyChange,
   onKeyTrouble,
   openSecret,
@@ -19,8 +20,10 @@ import { CHECK_EVERY_MS, type LimitsAnswer, SignerFrame } from './frame'
 import type { Limits, Request } from './signer'
 
 async function fetchLimits(): Promise<LimitsAnswer> {
+  // Before asking: a sign-in may write a new half while the answer is on its way.
+  const half = keptHalf()
   const response = await fetch('/signer/limits', { credentials: 'same-origin' })
-  if (response.status === 401) return { kind: 'signed-out' }
+  if (response.status === 401) return { kind: 'signed-out', half }
   if (!response.ok) return { kind: 'unknown' }
   return { kind: 'signed-in', limits: (await response.json()) as Limits }
 }

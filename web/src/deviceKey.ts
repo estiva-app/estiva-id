@@ -352,10 +352,10 @@ async function readOnce(): Promise<KeyRead> {
 }
 
 /** Delete the key and its note together, whatever state they are in. */
-async function forget(): Promise<void> {
+async function forget(half: string | null): Promise<void> {
   // First: a signer in another tab that sees the emptied store must not see the note still set.
   setWitness(false)
-  forgetHalf()
+  forgetHalf(half)
   try {
     await writeTogether((store) => {
       store.delete(ENTRY)
@@ -507,7 +507,8 @@ function rememberOnce(secretKey: Uint8Array): void {
   else void remember(secretKey).catch(() => undefined)
 }
 
-async function remember(secretKey: Uint8Array): Promise<void> {
+/** `over`: write the half over one already here; otherwise one written meanwhile, by a new sign-in, stays. */
+async function remember(secretKey: Uint8Array, over = false): Promise<void> {
   const id = bytesToHex(crypto.getRandomValues(new Uint8Array(16)))
   const half = crypto.getRandomValues(new Uint8Array(32))
   const iv = crypto.getRandomValues(new Uint8Array(12))
@@ -524,7 +525,7 @@ async function remember(secretKey: Uint8Array): Promise<void> {
     body: JSON.stringify({ pubkey, iv: b64u(iv), ciphertext: b64u(new Uint8Array(sealed)) }),
   })
   // The half is kept only once Estiva ID holds what it opens.
-  if (response.ok) writeHalf(`${id}.${b64u(half)}`)
+  if (response.ok && (over || !readHalf())) writeHalf(`${id}.${b64u(half)}`)
 }
 
 /**
@@ -539,7 +540,7 @@ export async function rememberThisPhone(): Promise<void> {
   const open = await openSecret()
   if (!open) return
   try {
-    await remember(open.secretKey)
+    await remember(open.secretKey, true)
   } finally {
     open.secretKey.fill(0)
   }
@@ -574,7 +575,7 @@ async function recall(): Promise<Uint8Array | undefined> {
     )
     if (pubkeyOf(secretKey) !== copy.pubkey) throw new DOMException('Another key', 'OperationError')
     remembered = true
-    writeHalf(kept.value)
+    if (readHalf()?.value === kept.value) writeHalf(kept.value)
     return secretKey
   } catch (error) {
     recallFailed = { value: kept.value, at: Date.now() }
@@ -585,12 +586,15 @@ async function recall(): Promise<Uint8Array | undefined> {
   }
 }
 
-/** Sign-out: both halves go (Estiva ID also deletes the copy with the sign-in). */
-function forgetHalf(): void {
-  const kept = readHalf()
-  if (!kept) return
-  writeHalf(undefined)
+/** The half this phone keeps now, as `wipe` takes it; null when there is none. */
+export const keptHalf = (): string | null => readHalf()?.value ?? null
+
+/** Sign-out: both halves go (Estiva ID also deletes the copy with the sign-in), unless a new sign-in's is here. */
+function forgetHalf(half: string | null): void {
   remembered = false
+  const kept = readHalf()
+  if (!kept || kept.value !== half) return
+  writeHalf(undefined)
   void fetch(copyUrl(kept.id), { method: 'DELETE', credentials: 'same-origin' }).catch(
     () => undefined,
   )
@@ -627,15 +631,19 @@ export async function openPubkey(): Promise<string | undefined> {
   }
 }
 
-/** Forget the key on this browser. */
-export async function wipe(): Promise<void> {
+/**
+ * Forget the key on this browser, and the phone's half when it is still `half`:
+ * a new sign-in may have written its own meanwhile, and that one stays
+ * (PEEKS-24). Null leaves any half alone.
+ */
+export async function wipe(half: string | null = keptHalf()): Promise<void> {
   // Announced only when there was a key, so a page that hears its own wipe
   // (the signer) checks once more and stops, rather than wiping in a loop.
   if (!(await openPubkey())) {
-    await forget() // an unreadable key, or only its note: nothing to announce
+    await forget(half) // an unreadable key, or only its note: nothing to announce
     return
   }
-  await forget()
+  await forget(half)
   announce()
 }
 

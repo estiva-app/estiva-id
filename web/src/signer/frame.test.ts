@@ -104,6 +104,40 @@ describe('checking the sign-in', () => {
     expect(t.wipe).toHaveBeenCalled()
   })
 
+  it('signs for a new person without asking for a tap first, when their request lands while the last person’s key is still being dropped', async () => {
+    const other = schnorr.utils.randomPrivateKey()
+    let key: OpenKey | undefined = {
+      pubkey: bytesToHex(schnorr.getPublicKey(other)),
+      secretKey: other,
+    }
+    const posts: { result?: string }[] = []
+    let dropped = () => {}
+    let dropping: Promise<void> = Promise.resolve()
+    const reached = new Promise<void>((started) => {
+      dropping = new Promise((resolve) => {
+        dropped = resolve
+      })
+      const frame = new SignerFrame({
+        fetchLimits: async () => signIn,
+        openKey: async () => key,
+        wipe: async () => {
+          void frame.handle(signRequest(), PEEK) // the app asks just now
+          started()
+          await dropping
+          key = { pubkey, secretKey } // the phone's half brings theirs back
+        },
+        unlockUrl: (app) => `https://id.estiva.app/unlock?app=${app}`,
+        post: (reply) => posts.push(reply),
+      })
+      void frame.check()
+    })
+    await reached
+    dropped()
+    await vi.waitFor(() => expect(posts.length).toBeGreaterThan(0))
+    expect(posts.map((reply) => reply.result === 'auth_url')).toEqual([false])
+    expect(JSON.parse(posts[0]?.result ?? '{}').pubkey).toBe(pubkey)
+  })
+
   it('stops signing in a tab left open once a later check finds the sign-in ended', async () => {
     const t = setup(signIn, { pubkey, secretKey })
     await t.frame.handle(signRequest('before'), PEEK)
