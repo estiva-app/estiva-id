@@ -519,6 +519,41 @@ describe('the key’s store does not answer (PEE-107)', () => {
     ])
   })
 
+  it.each([
+    ['the person signed out', { kind: 'signed-out' } as LimitsAnswer],
+    [
+      'another person signed in',
+      { kind: 'signed-in', limits: { ...limits, pubkey: 'ab'.repeat(32) } } as LimitsAnswer,
+    ],
+  ])('signs nothing with a key that was still being read when %s', async (_, after) => {
+    let give: (key: OpenKey) => void = () => {}
+    let slow = false
+    let answerNext: LimitsAnswer = signIn
+    const replies: (Reply | SignedOutNotice)[] = []
+    const frame = new SignerFrame({
+      fetchLimits: async () => answerNext,
+      openKey: async () =>
+        slow
+          ? new Promise<OpenKey>((resolve) => {
+              slow = false
+              give = resolve
+            })
+          : { pubkey, secretKey },
+      wipe: async () => {},
+      unlockUrl: () => 'https://id.estiva.app/unlock',
+      post: (reply) => replies.push(reply),
+    })
+    await frame.check()
+    slow = true
+    const asked = frame.handle(signRequest(), PEEK)
+    await vi.advanceTimersByTimeAsync(0)
+    answerNext = after
+    await frame.check()
+    give({ pubkey, secretKey })
+    await asked
+    expect(replies.filter((reply) => 'id' in reply)).toEqual([{ id: 'r1', error: 'not_signed_in' }])
+  })
+
   it('still tells the app when the sign-in ends meanwhile', async () => {
     const t = setup(signIn, 'no-answer')
     await t.frame.check()

@@ -288,6 +288,12 @@ export class SignerFrame {
       storeSilent: () => this.storeSilent,
       unlockUrl: (a) => this.deps.unlockUrl(a.name.replace(/^Estiva /, '')),
     })
+    // Reading the key can take seconds: a sign-out or another person's sign-in learnt meanwhile ends this request too.
+    const now = this.signIn as SignIn
+    if (now.state !== 'signed-in' || now.limits.pubkey !== limits.pubkey) {
+      this.deps.post({ id: request.id, error: 'not_signed_in' }, origin)
+      return
+    }
     if (waiting) {
       this.held.push({
         request,
