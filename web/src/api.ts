@@ -799,8 +799,9 @@ export const listCredentials = () =>
 export const enrolCredentialOptions = () =>
   request<PublicKeyCredentialCreationOptionsJSON>('/auth/credentials/options', { method: 'POST' })
 
+/** `credential`: the new passkey's id in {@link listCredentials}. */
 export const verifyCredential = (attestation: unknown) =>
-  request<{ verified: boolean }>('/auth/register/verify', {
+  request<{ verified: boolean; credential: string }>('/auth/register/verify', {
     method: 'POST',
     body: JSON.stringify(attestation),
   })

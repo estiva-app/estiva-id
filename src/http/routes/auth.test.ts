@@ -211,6 +211,44 @@ describe('multiple devices', () => {
     await expect(login.json()).resolves.toMatchObject({ verified: true, pubkey })
   })
 
+  it('keeps the sign-in it was added from, so signing out ends every app opened in it', async () => {
+    const { cookie } = await register('ada@example.test')
+    const options = (await (await post('/auth/credentials/options', {}, cookie)).json()) as {
+      challenge: string
+    }
+    const enrolled = await post(
+      '/auth/register/verify',
+      authenticator().register(options.challenge),
+      cookie,
+    )
+    expect(enrolled.status).toBe(200)
+    expect(enrolled.headers.get('set-cookie')).toBeNull()
+
+    await post('/auth/logout', {}, cookie)
+    const live = await query('select id from sessions where revoked_at is null')
+    expect(live.rowCount).toBe(0)
+  })
+
+  it('signs in the new person when the browser was signed in as somebody else', async () => {
+    const { cookie } = await register('ada@example.test')
+    const invite = await createInvite({
+      email: 'grace@example.test',
+      displayName: 'Grace',
+      role: 'member',
+      createdBy: null,
+    })
+    const options = (await (
+      await post('/auth/register/options', { inviteToken: invite.token }, cookie)
+    ).json()) as { challenge: string }
+    const enrolled = await post(
+      '/auth/register/verify',
+      authenticator().register(options.challenge),
+      cookie,
+    )
+    const me = await app.request('/me', { headers: { cookie: sessionCookie(enrolled) } })
+    await expect(me.json()).resolves.toMatchObject({ email: 'grace@example.test' })
+  })
+
   it('requires a session to enrol another passkey', async () => {
     await register('ada@example.test')
     const response = await post('/auth/credentials/options', {})

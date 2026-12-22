@@ -88,6 +88,7 @@ import {
   SESSION_COOKIE,
   createSession,
   markReauthenticated,
+  resolveSession,
   revokeOtherSessions,
   revokeSession,
   secondsUntil,
@@ -421,14 +422,7 @@ export function authRoutes(): Hono<AppEnv> {
       }
     }
 
-    const [pubkey, { token, expiresAt }] = await Promise.all([
-      getActivePubkey(claimed.userId),
-      createSession({
-        userId: claimed.userId,
-        credentialId: credentialRowId,
-        userAgent: c.req.header('user-agent'),
-      }),
-    ])
+    const pubkey = await getActivePubkey(claimed.userId)
 
     /*
       Admission — the leg that made "add a person" three-quarters of an action
@@ -501,6 +495,29 @@ export function authRoutes(): Hono<AppEnv> {
     })
 
     /*
+      Someone adding a passkey while signed in stays in that sign-in. A second
+      one would take over the cookie and leave the first live with nothing to end
+      it: the apps opened in it would outlast a sign-out (PEEKS-16). Making the
+      passkey proved it is them, so it counts as a tap (AUT-2).
+    */
+    const cookie = getCookie(c, SESSION_COOKIE)
+    const here = cookie ? await resolveSession(cookie) : undefined
+    if (
+      here &&
+      !here.delegate &&
+      here.userId === claimed.userId &&
+      (await markReauthenticated(here.id))
+    ) {
+      return c.json({ verified: true, pubkey, credential: credentialRowId })
+    }
+
+    const { token, expiresAt } = await createSession({
+      userId: claimed.userId,
+      credentialId: credentialRowId,
+      userAgent: c.req.header('user-agent'),
+    })
+
+    /*
       This path signs the person in as well, and until PEEK-69 it recorded only
       the passkey — leaving the *first* session a person ever holds as the one
       session with no record. That is the worst hole to have: it is the session
@@ -518,7 +535,7 @@ export function authRoutes(): Hono<AppEnv> {
     })
 
     setSessionCookie(c, token, expiresAt)
-    return c.json({ verified: true, pubkey })
+    return c.json({ verified: true, pubkey, credential: credentialRowId })
   })
 
   // --- Recovery (PEEK-67) -------------------------------------------------

@@ -33,7 +33,9 @@ import { unlockCard } from './unlockCard'
 /** Only our own apps are named on the card; anything else reads as "your apps". */
 const APPS = new Set(['Peek', 'Ship', 'Leaf'])
 
-const CANT_EITHER = "That one can't either. Choose another."
+/** With nothing else to choose, the way on is to save one in another place. */
+const cantEither = (others: boolean) =>
+  `That one can't either. ${others ? 'Choose another.' : 'Save it somewhere else.'}`
 const ALREADY_THERE = 'You already have a passkey there. Choose another.'
 
 /** Closed without an answer, the confirming prompt included: nothing is said. */
@@ -65,7 +67,8 @@ export function Unlock({ me, credentials: loaded, onDone }: Props) {
     })
   }, [me.pubkey, onDone])
 
-  async function openWith(options: TapOptions) {
+  /** `list`: their passkeys now, which may be newer than the card's. */
+  async function openWith(options: TapOptions, list = credentials) {
     const { opened, canLock, passkey } = await tapAndOpenKey(
       options,
       true,
@@ -83,9 +86,10 @@ export function Unlock({ me, credentials: loaded, onDone }: Props) {
       setError(couldNotOpen)
       return
     }
-    setGaveNoLock((before) => new Set(before).add(passkey))
+    const without = new Set(gaveNoLock).add(passkey)
+    setGaveNoLock(without)
     // From the Continue card, the card that takes its place says it.
-    if (card.stage === 'cant-lock') setError(CANT_EITHER)
+    if (card.stage === 'cant-lock') setError(cantEither(unlockCard(list, without.size).others))
   }
 
   async function run(as: KeyBusy, step: () => Promise<void>) {
@@ -122,28 +126,31 @@ export function Unlock({ me, credentials: loaded, onDone }: Props) {
         made = await startRegistration({ optionsJSON: { ...options, extensions } })
       } catch (caught) {
         setNote(null)
-        // Refused because that place already holds one of theirs. Windows Hello
-        // for certain only when they have nothing else.
+        // Refused because that place already holds one of theirs, perhaps one
+        // this card has not heard of: saved in another tab, or just before the
+        // connection dropped. Windows Hello for certain only when they have
+        // nothing else.
         if (!(caught instanceof Error) || caught.name !== 'InvalidStateError') throw caught
-        setError(card.others ? ALREADY_THERE : CANT_EITHER)
+        const held = await listCredentials()
+        setCredentials(held)
+        const { others } = unlockCard(held, gaveNoLock.size)
+        setError(others ? ALREADY_THERE : cantEither(others))
         return
       }
-      await verifyCredential(made)
+      const { credential: saved } = await verifyCredential(made)
 
       // Shown only once this is over, so the card does not change under a prompt.
       const now = await listCredentials()
       try {
-        if (now.find((credential) => credential.signedInWith)?.cannotLock) {
+        if (now.find(({ id }) => id === saved)?.cannotLock) {
           setNote(null)
-          setError(CANT_EITHER)
+          setError(cantEither(unlockCard(now, gaveNoLock.size).others))
           return
         }
         setNote(`Saved. Now use it to open ${app}.`)
         const tap = await reauthOptions(true)
-        await openWith({
-          ...tap,
-          allowCredentials: tap.allowCredentials?.filter(({ id }) => id === made.id) ?? [],
-        })
+        const allowCredentials = tap.allowCredentials?.filter(({ id }) => id === made.id) ?? []
+        await openWith({ ...tap, allowCredentials }, now)
       } finally {
         setCredentials(now)
       }
