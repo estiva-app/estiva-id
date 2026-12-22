@@ -554,6 +554,18 @@ describe('the key’s store does not answer (PEE-107)', () => {
     expect(replies.filter((reply) => 'id' in reply)).toEqual([{ id: 'r1', error: 'not_signed_in' }])
   })
 
+  it('signs once the store answers, though Estiva ID cannot be reached just then', async () => {
+    const t = setup(signIn, 'no-answer')
+    await t.frame.check()
+    await t.frame.handle(signRequest(), PEEK)
+    t.next({ kind: 'unknown' })
+    t.open({ pubkey, secretKey })
+    await vi.advanceTimersByTimeAsync(READ_AGAIN_MS)
+    expect(t.posts.map((p) => p.reply)).toEqual([
+      { id: 'r1', result: expect.stringContaining('"sig"') },
+    ])
+  })
+
   it('still tells the app when the sign-in ends meanwhile', async () => {
     const t = setup(signIn, 'no-answer')
     await t.frame.check()
