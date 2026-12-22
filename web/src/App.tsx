@@ -17,7 +17,7 @@ import { ProfileCard } from './ProfileCard'
 import { SecurityCard } from './SecurityCard'
 import { SignIn } from './SignIn'
 import { Unlock } from './Unlock'
-import { afterSignIn, returnTo } from './returnTo'
+import { afterSignIn, nextAfterSignIn, returnTo } from './returnTo'
 
 // The key test (PEEKS-1) is opened a few times on purpose, so its crypto stays
 // out of the account page's bundle.
@@ -56,25 +56,6 @@ type State =
   | { kind: 'signed-out' }
   | { kind: 'error'; message: string }
   | ({ kind: 'ready' } & Loaded)
-
-/**
- * Where to send someone after they authenticate.
- *
- * `/authorize` bounces an unauthenticated person here with `?next=`, so this is
- * what completes the OAuth flow (PEEK-90) rather than dumping them on their
- * account page mid-redirect.
- *
- * **Only same-origin paths.** `next` is attacker-influenced, and honouring an
- * absolute URL would make this an open redirect on the origin that holds every
- * custodied key — undoing the redirect-URI allowlisting `/authorize` does. A
- * leading `//` is rejected too: `//evil.test` is protocol-relative and a
- * browser reads it as another host.
- */
-function safeNext(): string | null {
-  const next = new URLSearchParams(window.location.search).get('next')
-  if (!next || !next.startsWith('/') || next.startsWith('//')) return null
-  return next
-}
 
 /**
  * Where we are, from the address bar.
@@ -159,7 +140,7 @@ export function App() {
    * OAuth code should be.
    */
   const onSignedIn = useCallback(async () => {
-    const next = safeNext()
+    const next = nextAfterSignIn(window.location.search, window.location.origin)
     if (next) {
       window.location.assign(next)
       return

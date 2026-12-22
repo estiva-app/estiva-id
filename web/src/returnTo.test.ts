@@ -1,7 +1,37 @@
 import { describe, expect, it } from 'vitest'
-import { afterSignIn, returnTo } from './returnTo'
+import { afterSignIn, nextAfterSignIn, returnTo } from './returnTo'
 
 const asked = (to: string) => `?app=Peek&return=${encodeURIComponent(to)}`
+
+describe('where a sign-in goes on to', () => {
+  const id = 'https://id.estiva.app'
+  const next = (to: string) => nextAfterSignIn(`?next=${encodeURIComponent(to)}`, id)
+
+  it("on with an app's sign-in, its request unchanged", () => {
+    const request =
+      '/authorize?client_id=peek&redirect_uri=https%3A%2F%2Fpeek.estiva.app%2Fcb&state=a%26b'
+    expect(next(request)).toBe(id + request)
+  })
+
+  it('never to another site, however the address is spelled', () => {
+    for (const to of [
+      'https://evil.example/',
+      '//evil.example/',
+      '/\\evil.example/',
+      '/\t/evil.example/',
+      '/\n/evil.example/',
+      'javascript:alert(1)',
+    ]) {
+      expect(next(to)).toBeUndefined()
+    }
+    // Ours, with two slashes in its path: opened whole, so it is never read as a host of its own.
+    expect(new URL(next('/.//evil.example/') ?? '', id).origin).toBe(id)
+  })
+
+  it('nowhere when none is asked for', () => {
+    expect(nextAfterSignIn('?app=Peek', id)).toBeUndefined()
+  })
+})
 
 describe('the address left once someone has signed in', () => {
   it('still names the way back to the app, when the sign-in was on the way to the Continue card', () => {
