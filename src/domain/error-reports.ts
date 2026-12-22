@@ -398,6 +398,16 @@ const MECHANISM: Record<ErrorReport['how'], string> = {
   refused: 'write-refused',
 }
 
+/**
+ * What an app tells on purpose about the key on the person's device, though it
+ * comes as an error: nothing crashed, and the person was asked to tap or told
+ * the page could not load. Marked handled, so it is not read as a crash
+ * (PEE-107: a lost key was filed as "Peek's Desk fails").
+ */
+const TOLD_TYPES = new Set(['DeviceSignerSilent', 'SigningThroughEstivaId'])
+/** `device key lost (gone-store), within a day`: one Sentry issue per reason, not one more per "within". */
+const KEY_LOST = /^device key lost \(([a-z-]{1,24})\)/
+
 const software = (s: Software) => ({ name: s.name, ...(s.version ? { version: s.version } : {}) })
 
 /**
@@ -406,19 +416,25 @@ const software = (s: Software) => ({ name: s.name, ...(s.version ? { version: s.
  * each code, so expected refusals such as `not-member` stay in their own row),
  * an `unnamed` failure by its screen too, and is marked handled. A failure
  * that says why is grouped by its reason as well; one that says none keeps
- * the grouping it had, so an older tab's reports stay where they were.
+ * the grouping it had, so an older tab's reports stay where they were. What an
+ * app tells about the device's key is handled too, and a lost key is grouped by
+ * its reason.
  */
 export function sentryEvent(report: ErrorReport, eventId: string, now: number) {
-  const handled = report.how === 'failure' || report.how === 'refused'
-  const fingerprint = [
-    report.how,
-    report.named ?? '',
-    ...(report.named === 'unnamed' ? [report.screen] : []),
-    ...(report.reason ? [report.reason] : []),
-  ]
+  const shown = report.how === 'failure' || report.how === 'refused'
+  const keyLost = report.how === 'error' ? KEY_LOST.exec(report.message)?.[1] : undefined
+  const told = report.how === 'error' && (keyLost !== undefined || TOLD_TYPES.has(report.type))
+  const fingerprint = keyLost
+    ? ['device-key-lost', keyLost]
+    : [
+        report.how,
+        report.named ?? '',
+        ...(report.named === 'unnamed' ? [report.screen] : []),
+        ...(report.reason ? [report.reason] : []),
+      ]
   return {
     event_id: eventId,
-    ...(handled ? { fingerprint } : {}),
+    ...(shown || keyLost ? { fingerprint } : {}),
     timestamp: now / 1000,
     platform: report.runtime ? 'node' : 'javascript',
     level: 'error',
@@ -430,7 +446,10 @@ export function sentryEvent(report: ErrorReport, eventId: string, now: number) {
         {
           type: report.type,
           value: report.message,
-          mechanism: { type: MECHANISM[report.how], handled },
+          mechanism: {
+            type: told ? 'told-by-app' : MECHANISM[report.how],
+            handled: shown || told,
+          },
           stacktrace: {
             // Sentry reads frames oldest call first; a stack is newest first.
             frames: [...report.frames].reverse().map((frame) => ({

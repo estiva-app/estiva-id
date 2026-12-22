@@ -53,7 +53,7 @@ describe('the key kept on this browser, when its store will not open', () => {
     onKeyTrouble(() => {})
   })
 
-  it('answers with a reason when the store never answers at all, instead of hanging', async () => {
+  it('says the store has not answered, never that the key is lost, and does not hang (PEE-107)', async () => {
     vi.useFakeTimers()
     // WebKit's open that fires neither success nor error.
     vi.stubGlobal('indexedDB', { open: () => ({}) })
@@ -61,8 +61,8 @@ describe('the key kept on this browser, when its store will not open', () => {
     onKeyTrouble((what) => troubles.push(what))
     const reading = openSecret()
     await vi.advanceTimersByTimeAsync(10_000)
-    expect(await reading).toBeUndefined()
-    expect(troubles).toEqual(['open-failed-timeout'])
+    expect(await reading).toBe('no-answer')
+    expect(troubles).toEqual([])
   })
 
   it('tells the app the store would not open (after one retry), never that no key was kept', async () => {

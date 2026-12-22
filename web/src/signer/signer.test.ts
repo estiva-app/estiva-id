@@ -52,7 +52,7 @@ describe('signing for an app', () => {
       tags: [['t', 'x']],
       content: 'hi',
     })
-    expect('result' in reply).toBe(true)
+    expect(reply).toHaveProperty('result')
     const event = JSON.parse((reply as { result: string }).result)
     expect(event.pubkey).toBe(pubkey)
     expect(event).toMatchObject({
@@ -96,7 +96,7 @@ describe('signing for an app', () => {
       tags: [['relay', 'wss://relay.estiva.app/']],
       content: '',
     })
-    expect('result' in ours.reply).toBe(true)
+    expect(ours.reply).toHaveProperty('result')
     const other = await sign({ kind: 22242, tags: [['relay', 'wss://other.example']], content: '' })
     expect(other.reply).toMatchObject({ error: 'relay_auth_relay_not_allowed' })
   })
