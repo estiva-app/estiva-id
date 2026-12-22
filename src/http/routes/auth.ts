@@ -499,16 +499,17 @@ export function authRoutes(): Hono<AppEnv> {
       one would take over the cookie and leave the first live with nothing to end
       it: the apps opened in it would outlast a sign-out (PEEKS-16). Making the
       passkey proved it is them, so it counts as a tap (AUT-2).
+
+      Not for an invite: its passkey may be one that never opens the key, and a
+      sign-in from before it could still add one that does. That sign-in ends.
     */
     const cookie = getCookie(c, SESSION_COOKIE)
     const here = cookie ? await resolveSession(cookie) : undefined
-    if (
-      here &&
-      !here.delegate &&
-      here.userId === claimed.userId &&
-      (await markReauthenticated(here.id))
-    ) {
-      return c.json({ verified: true, pubkey, credential: credentialRowId })
+    if (cookie && here && !here.delegate && here.userId === claimed.userId) {
+      if (!consumed && (await markReauthenticated(here.id))) {
+        return c.json({ verified: true, pubkey, credential: credentialRowId })
+      }
+      await revokeSession(cookie)
     }
 
     const { token, expiresAt } = await createSession({

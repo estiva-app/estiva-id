@@ -325,6 +325,29 @@ describe('an admin’s recovery link restores the sign-in, never the key', () =>
     expect((await signIn(device, true)).body.deviceKey).toBeUndefined()
   })
 
+  it('nor can a sign-in from before that invite add one that does: the invite ends it', async () => {
+    const { device: lost, userId } = await register('ada@example.test')
+    const { cookie: old } = await signIn(lost, true)
+    await query('update webauthn_credentials set revoked_at = now() where user_id = $1', [userId])
+    const invite = await createInvite({
+      email: 'ada@example.test',
+      displayName: 'Test',
+      role: 'member',
+      createdBy: null,
+    })
+    const options = await (
+      await post('/auth/register/options', { inviteToken: invite.token }, old)
+    ).json()
+    const redeemed = await post(
+      '/auth/register/verify',
+      authenticator().register(options.challenge),
+      old,
+    )
+    expect(redeemed.status).toBe(200)
+    expect((await post('/auth/credentials/options', {}, old)).status).toBe(401)
+    expect(sessionCookie(redeemed)).not.toBe(old)
+  })
+
   it('two removals sent at once leave the person one passkey', async () => {
     const { userId } = await register('ada@example.test')
     const { cookie } = await recover(userId)
