@@ -19,7 +19,7 @@
  * your own address would be transferable to anyone who found it.
  */
 import { startRegistration } from '@simplewebauthn/browser'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import {
   ApiError,
   type InvitePreview,
@@ -36,6 +36,7 @@ import {
 } from './api'
 import { asksForLock } from './deviceKey'
 import { ErrorNotice } from './errorReports'
+import { signInAsker } from './passkeyPrompt'
 
 interface Props {
   /** Called once a session exists. */
@@ -95,6 +96,7 @@ export function SignIn({ onSignedIn }: Props) {
     return { kind: 'sign-in' }
   })
   const [busy, setBusy] = useState<Busy>(null)
+  const ask = useRef(signInAsker())
   const [error, setError] = useState<string | null>(null)
 
   useEffect(() => {
@@ -142,13 +144,14 @@ export function SignIn({ onSignedIn }: Props) {
     setError(null)
     try {
       // The same tap opens the person's key on this browser (7c249c6b).
-      const options = await loginOptions()
-      await tapAndOpenKey(
-        options,
-        asksForLock(options.deviceKeys),
-        loginVerify,
-        (result) => result.pubkey,
-      )
+      const first = await loginOptions()
+      let options: typeof first | undefined = first
+      await ask.current(async (withLock) => {
+        // A second ask gets a challenge of its own: the first may have run out.
+        const current = options ?? (await loginOptions())
+        options = undefined
+        return tapAndOpenKey(current, withLock, loginVerify, (result) => result.pubkey)
+      }, asksForLock(first.deviceKeys))
       onSignedIn()
     } catch (caught) {
       if (!cancelled(caught)) {

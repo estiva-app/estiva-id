@@ -1,0 +1,43 @@
+/**
+ * What a passkey prompt that closed without an answer means, and asking again
+ * on Windows (PEEKS-16).
+ *
+ * Asked for its lock, Windows Hello fails the whole prompt ("Something went
+ * wrong"), and the browser reports exactly what it reports for a cancel. So on
+ * Windows a sign-in whose prompt closed asks once more by itself, without the
+ * lock (Miky, 22 Dec 2026): Windows Hello then signs the person in, and the
+ * unlock page shows the card for a passkey that can't lock. Someone who did
+ * cancel has one more prompt to dismiss.
+ */
+
+/** The prompt closed with no answer: cancelled, timed out, or Windows Hello asked for its lock. */
+export const promptClosed = (error: unknown): boolean =>
+  // By name alone: @simplewebauthn wraps the browser's error in its own class.
+  error instanceof Error && (error.name === 'NotAllowedError' || error.name === 'AbortError')
+
+const isWindows = () => /Windows/.test(navigator.userAgent)
+
+/**
+ * Asks for a sign-in tap, and on Windows once more without the lock when the
+ * first prompt closed. When that second one closes too, the next press asks
+ * without the lock from the start: a browser that refuses a prompt nobody
+ * clicked for would otherwise never let Windows Hello through.
+ */
+export function signInAsker() {
+  let withoutLockNext = false
+  return async <T>(tap: (withLock: boolean) => Promise<T>, asksForLock: boolean): Promise<T> => {
+    const withLock = asksForLock && !withoutLockNext
+    withoutLockNext = false
+    try {
+      return await tap(withLock)
+    } catch (error) {
+      if (!withLock || !promptClosed(error) || !isWindows()) throw error
+    }
+    try {
+      return await tap(false)
+    } catch (error) {
+      withoutLockNext = promptClosed(error)
+      throw error
+    }
+  }
+}

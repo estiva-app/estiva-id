@@ -1,0 +1,79 @@
+/** PEEKS-16: Windows Hello fails a prompt that asks for its lock, so a Windows sign-in asks again without it. */
+import { WebAuthnError } from '@simplewebauthn/browser'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { signInAsker } from './passkeyPrompt'
+
+const WINDOWS = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/161.0.0.0 Safari/537.36'
+const MAC = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Chrome/161.0.0.0 Safari/537.36'
+
+/** What the page gets when a prompt closes, as @simplewebauthn hands it on. */
+const closed = () =>
+  new WebAuthnError({
+    message: 'The operation either timed out or was not allowed.',
+    code: 'ERROR_PASSTHROUGH_SEE_CAUSE_PROPERTY',
+    cause: new DOMException('not allowed', 'NotAllowedError'),
+  })
+
+/** A person's prompts, in order: what each one asked for, and how it ended. */
+function prompts(...ends: Array<'closes' | 'answers' | Error>) {
+  const askedForLock: boolean[] = []
+  const tap = async (withLock: boolean) => {
+    const end = ends[askedForLock.length]
+    askedForLock.push(withLock)
+    if (end === 'closes') throw closed()
+    if (end instanceof Error) throw end
+    return 'signed in'
+  }
+  return { tap, askedForLock }
+}
+
+const on = (userAgent: string) => vi.stubGlobal('navigator', { userAgent })
+
+afterEach(() => vi.unstubAllGlobals())
+
+describe('signing in when the passkey prompt closes', () => {
+  it('on Windows asks once more by itself, without the lock, and that signs the person in', async () => {
+    on(WINDOWS)
+    const { tap, askedForLock } = prompts('closes', 'answers')
+    await expect(signInAsker()(tap, true)).resolves.toBe('signed in')
+    expect(askedForLock).toEqual([true, false])
+  })
+
+  it('on Windows asks only once more: a second cancel gives the button back', async () => {
+    on(WINDOWS)
+    const { tap, askedForLock } = prompts('closes', 'closes')
+    await expect(signInAsker()(tap, true)).rejects.toMatchObject({ name: 'NotAllowedError' })
+    expect(askedForLock).toEqual([true, false])
+  })
+
+  it('after both closed, the next press asks without the lock, and the one after that with it', async () => {
+    on(WINDOWS)
+    const press = signInAsker()
+    const { tap, askedForLock } = prompts('closes', 'closes', 'answers', 'answers')
+    await press(tap, true).catch(() => {})
+    await press(tap, true)
+    await press(tap, true)
+    expect(askedForLock).toEqual([true, false, false, true])
+  })
+
+  it('elsewhere a cancel is a cancel: no second prompt', async () => {
+    on(MAC)
+    const { tap, askedForLock } = prompts('closes', 'answers')
+    await expect(signInAsker()(tap, true)).rejects.toMatchObject({ name: 'NotAllowedError' })
+    expect(askedForLock).toEqual([true])
+  })
+
+  it('asks nothing again when the passkey answered and Estiva ID refused it', async () => {
+    on(WINDOWS)
+    const { tap, askedForLock } = prompts(new Error('That passkey is not registered here.'))
+    await expect(signInAsker()(tap, true)).rejects.toThrow('not registered')
+    expect(askedForLock).toEqual([true])
+  })
+
+  it('asks nothing again when the lock was not asked for in the first place', async () => {
+    on(WINDOWS)
+    const { tap, askedForLock } = prompts('closes', 'answers')
+    await expect(signInAsker()(tap, false)).rejects.toMatchObject({ name: 'NotAllowedError' })
+    expect(askedForLock).toEqual([false])
+  })
+})

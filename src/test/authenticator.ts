@@ -55,6 +55,8 @@ const b64url = (buf: Buffer): string => buf.toString('base64url')
 export interface SoftwareAuthenticatorOptions {
   rpId: string
   origin: string
+  /** Its maker's id, as a UUID; all zeros when the maker does not say. */
+  aaguid?: string
 }
 
 export class SoftwareAuthenticator {
@@ -108,7 +110,9 @@ export class SoftwareAuthenticator {
     credIdLength.writeUInt16BE(this.credentialId.length)
     return Buffer.concat([
       base,
-      Buffer.alloc(16), // AAGUID — all zeros, as platform authenticators report
+      this.options.aaguid
+        ? Buffer.from(this.options.aaguid.replace(/-/g, ''), 'hex')
+        : Buffer.alloc(16), // all zeros, as platform authenticators report
       credIdLength,
       this.credentialId,
       this.cosePublicKey,

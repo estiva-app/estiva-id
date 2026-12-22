@@ -18,9 +18,15 @@ import { createApp } from '../app.js'
 
 let app = createApp()
 
-function authenticator() {
+const WINDOWS_HELLO = '08987058-cadc-4b81-b6e1-30de50dcbe96'
+
+function authenticator(aaguid?: string) {
   const cfg = config()
-  return new SoftwareAuthenticator({ rpId: cfg.RP_ID, origin: cfg.RP_ORIGINS[0] as string })
+  return new SoftwareAuthenticator({
+    rpId: cfg.RP_ID,
+    origin: cfg.RP_ORIGINS[0] as string,
+    ...(aaguid ? { aaguid } : {}),
+  })
 }
 
 function sessionCookie(response: Response): string {
@@ -37,8 +43,8 @@ async function post(path: string, body: unknown, cookie?: string): Promise<Respo
   })
 }
 
-async function register(email: string) {
-  const device = authenticator()
+async function register(email: string, aaguid?: string) {
+  const device = authenticator(aaguid)
   const invite = await createInvite({ email, displayName: 'Test', role: 'member', createdBy: null })
   const options = await (await post('/auth/register/options', { inviteToken: invite.token })).json()
   const verified = await post('/auth/register/verify', device.register(options.challenge))
@@ -371,5 +377,72 @@ describe('sign-out wipes the key on the browser', () => {
     const response = await post('/auth/logout', {}, cookie)
     expect(response.status).toBe(200)
     expect(response.headers.get('clear-site-data')).toBeNull()
+  })
+})
+
+describe('a passkey that cannot lock a key: Windows Hello (PEEKS-16)', () => {
+  /** The passkeys offered for a tap, by credential id; with `openKey`, for one that opens the key. */
+  async function offered(cookie: string, openKey: boolean): Promise<string[]> {
+    const response = await post('/auth/reauth/options', openKey ? { openKey } : {}, cookie)
+    expect(response.status).toBe(200)
+    const { allowCredentials } = (await response.json()) as { allowCredentials: { id: string }[] }
+    return allowCredentials.map(({ id }) => id)
+  }
+
+  async function addPasskey(cookie: string) {
+    const added = authenticator()
+    const options = await (await post('/auth/credentials/options', {}, cookie)).json()
+    const verified = await post('/auth/register/verify', added.register(options.challenge), cookie)
+    expect(verified.status).toBe(200)
+    return added
+  }
+
+  async function ownPasskeys(cookie: string) {
+    const response = await app.request('/me/credentials', { headers: { cookie } })
+    const { credentials } = (await response.json()) as {
+      credentials: { cannotLock: boolean; signedInWith: boolean }[]
+    }
+    return credentials.map(({ cannotLock, signedInWith }) => ({ cannotLock, signedInWith }))
+  }
+
+  it('is left out of the prompt that opens the key, and still confirms it is you', async () => {
+    const { device: hello } = await register('ada@example.test', WINDOWS_HELLO)
+    const { cookie } = await signIn(hello, false)
+    const phone = await addPasskey(cookie)
+    expect(await offered(cookie, true)).toEqual([phone.credentialIdB64])
+    expect(await offered(cookie, false)).toEqual([hello.credentialIdB64, phone.credentialIdB64])
+  })
+
+  it('as the only passkey, opens no prompt at all rather than one offering anything', async () => {
+    const { device: hello } = await register('ada@example.test', WINDOWS_HELLO)
+    const { cookie } = await signIn(hello, false)
+    const response = await post('/auth/reauth/options', { openKey: true }, cookie)
+    expect(response.status).toBe(409)
+    expect(((await response.json()) as { error: { detail: unknown } }).error.detail).toEqual({
+      reason: 'cannot_lock',
+    })
+  })
+
+  it('is named on your own list, with the passkey you signed in with', async () => {
+    const { device: hello } = await register('ada@example.test', WINDOWS_HELLO)
+    const first = await signIn(hello, false)
+    const phone = await addPasskey(first.cookie)
+    expect(await ownPasskeys(first.cookie)).toEqual([
+      { cannotLock: true, signedInWith: true },
+      { cannotLock: false, signedInWith: false },
+    ])
+    expect(await ownPasskeys((await signIn(phone, true)).cookie)).toEqual([
+      { cannotLock: true, signedInWith: false },
+      { cannotLock: false, signedInWith: true },
+    ])
+  })
+
+  it('is offered like any other once it has locked the key', async () => {
+    const { device: hello, pubkey } = await register('ada@example.test', WINDOWS_HELLO)
+    const { body, cookie } = await signIn(hello, true)
+    const copy = { credential: body.deviceKey?.credential, copy: copyFor(pubkey) }
+    expect((await post('/me/locked-key', copy, cookie)).status).toBe(200)
+    expect(await offered(cookie, true)).toEqual([hello.credentialIdB64])
+    expect(await ownPasskeys(cookie)).toEqual([{ cannotLock: false, signedInWith: true }])
   })
 })

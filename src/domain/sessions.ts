@@ -32,6 +32,8 @@ export interface Session {
   delegate?: SessionDelegate | undefined
   /** The last passkey tap: the sign-in, or a later confirmation (AUT-2). */
   authenticatedAt: Date
+  /** The passkey that signed this session in; absent when none did (a test account's). */
+  credentialId?: string | undefined
 }
 
 function hashToken(token: string): Buffer {
@@ -118,6 +120,7 @@ interface SessionRow {
   delegate_client_id: string | null
   delegate_tag: string | null
   authenticated_at: Date
+  credential_id: string | null
 }
 
 function toSession(row: SessionRow): Session {
@@ -125,6 +128,7 @@ function toSession(row: SessionRow): Session {
     id: row.id,
     userId: row.user_id,
     authenticatedAt: row.authenticated_at,
+    credentialId: row.credential_id ?? undefined,
     delegate:
       row.delegate_client_id && row.delegate_tag
         ? { clientId: row.delegate_client_id, tag: row.delegate_tag }
@@ -139,7 +143,7 @@ function toSession(row: SessionRow): Session {
  */
 export async function peekSession(token: string): Promise<Session | undefined> {
   const row = await queryOne<SessionRow>(
-    `select id, user_id, delegate_client_id, delegate_tag, authenticated_at
+    `select id, user_id, delegate_client_id, delegate_tag, authenticated_at, credential_id
        from sessions
       where token_hash = $1
         and ${liveSessionSql()}`,
@@ -159,7 +163,7 @@ export async function resolveSession(token: string): Promise<Session | undefined
         set ${touchSessionSql('$2')}
       where token_hash = $1
         and ${liveSessionSql()}
-      returning id, user_id, delegate_client_id, delegate_tag, authenticated_at`,
+      returning id, user_id, delegate_client_id, delegate_tag, authenticated_at, credential_id`,
     [hashToken(token), config().SESSION_IDLE_SECONDS],
   )
   return row ? toSession(row) : undefined
@@ -201,7 +205,7 @@ export async function findSessionById(
   sessionId: string,
 ): Promise<(Session & { live: boolean }) | undefined> {
   const row = await queryOne<SessionRow & { live: boolean }>(
-    `select id, user_id, delegate_client_id, delegate_tag, authenticated_at,
+    `select id, user_id, delegate_client_id, delegate_tag, authenticated_at, credential_id,
             ${liveSessionSql()} as live
        from sessions where id = $1`,
     [sessionId],

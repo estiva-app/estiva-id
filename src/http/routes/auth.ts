@@ -69,6 +69,7 @@ import { getActivePubkey } from '../../domain/keys.js'
 import {
   LOCKED_KEY_VERSION,
   type LockedCopy,
+  cannotLock,
   deviceKeysFor,
   findLockedCopy,
   firstEnrolment,
@@ -855,10 +856,20 @@ export function authRoutes(): Hono<AppEnv> {
    * Not a sign-in: no new session, no cookie, and `expires_at` stays where the
    * sign-in put it. Only your own passkeys are offered, and only one of them
    * counts — someone else's passkey proves nothing about this session.
+   *
+   * `openKey` asks for the tap that also opens the key: the passkeys that
+   * cannot lock it are left out, since offering one fails the whole prompt
+   * (PEEKS-16). Any of them still confirms it is you.
    */
   routes.post('/auth/reauth/options', requireSession, async (c) => {
     const { userId } = c.get('session')
-    const credentials = await listActiveCredentials(userId)
+    const body = (await c.req.json().catch(() => null)) as { openKey?: unknown } | null
+    const left = body?.openKey === true ? await cannotLock(userId) : new Set<string>()
+    const credentials = (await listActiveCredentials(userId)).filter(({ id }) => !left.has(id))
+    // An empty list would offer every passkey on the device, these included.
+    if (credentials.length === 0 && left.size > 0) {
+      throw conflict('None of your passkeys can open your apps', { reason: 'cannot_lock' })
+    }
     const options = await generateAuthenticationOptions({
       rpID: cfg.RP_ID,
       userVerification: 'required',
@@ -1027,9 +1038,21 @@ export function authRoutes(): Hono<AppEnv> {
     })
   })
 
+  // `cannotLock` and `signedInWith` are what the unlock page chooses its card
+  // by (PEEKS-16).
   routes.get('/me/credentials', requireSession, async (c) => {
-    const { userId } = c.get('session')
-    return c.json({ credentials: await listCredentialSummaries(userId) })
+    const { userId, credentialId } = c.get('session')
+    const [credentials, unable] = await Promise.all([
+      listCredentialSummaries(userId),
+      cannotLock(userId),
+    ])
+    return c.json({
+      credentials: credentials.map((credential) => ({
+        ...credential,
+        cannotLock: unable.has(credential.id),
+        signedInWith: credential.id === credentialId,
+      })),
+    })
   })
 
   /**

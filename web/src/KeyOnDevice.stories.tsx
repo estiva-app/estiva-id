@@ -52,6 +52,24 @@ export const CantLock: Story = {
   args: { stage: 'cant-lock', store: 'Windows Hello' },
 }
 
+/** Windows Hello is their only passkey: nothing to choose, so saving one is the button (Miky, 22 Dec). */
+export const CantLockOnlyOne: Story = {
+  name: "Passkey can't open the apps: their only passkey",
+  args: { stage: 'cant-lock', store: 'Windows Hello', others: false },
+}
+
+/** Saved one; the browser now asks for it, which opens the app. */
+export const CantLockSaved: Story = {
+  name: "Passkey can't open the apps: saved, now use it",
+  args: {
+    stage: 'cant-lock',
+    store: 'Windows Hello',
+    others: false,
+    busy: 'browser',
+    note: 'Saved. Now use it to open Peek.',
+  },
+}
+
 /** When the browser does not say where the passkey is stored. */
 export const CantLockUnknownStore: Story = {
   name: "Passkey can't open the apps: store unknown",

@@ -209,7 +209,7 @@ export function App() {
   }
 
   if (path === '/unlock') {
-    return <Unlock me={me} onDone={leaveUnlock} />
+    return <Unlock me={me} credentials={credentials} onDone={leaveUnlock} />
   }
 
   if (path.startsWith('/admin')) {
