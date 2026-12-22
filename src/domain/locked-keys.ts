@@ -127,6 +127,33 @@ export async function saveLockedCopy(
   return existing ? 'kept' : 'refused'
 }
 
+/**
+ * Windows Hello's maker ids. The one store known not to lock a key: asked for
+ * its lock, it fails the whole prompt, which the browser reports as a cancel
+ * (measured on Windows 11 in Edge and Chrome, PEEKS-1).
+ */
+export const WINDOWS_HELLO = [
+  '08987058-cadc-4b81-b6e1-30de50dcbe96',
+  '9ddd1817-af5a-4672-a2b9-3e3dd95000a9',
+  '6028b017-b1d4-4c02-b4b3-afcdafc96bb2',
+]
+
+/**
+ * The person's live passkeys that cannot lock their key (PEEKS-16): the ones
+ * kept in Windows Hello. One that has a locked copy did lock it, so it is never
+ * among them: when Windows learns to, nothing here has to change.
+ */
+export async function cannotLock(userId: string): Promise<Set<string>> {
+  const result = await query<{ id: string }>(
+    `select c.id
+       from webauthn_credentials c
+      where c.user_id = $1 and c.revoked_at is null and c.aaguid = any($2)
+        and not exists (select 1 from locked_keys l where l.credential_row_id = c.id)`,
+    [userId, WINDOWS_HELLO],
+  )
+  return new Set(result.rows.map((row) => row.id))
+}
+
 /** Whether a passkey may open the person's key (false: made through recovery). */
 export async function credentialOpensKey(credentialRowId: string): Promise<boolean> {
   const row = await queryOne<{ opens_key: boolean }>(

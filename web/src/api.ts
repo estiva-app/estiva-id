@@ -552,7 +552,7 @@ export const uploadAvatar = (file: Blob) =>
 // --- Getting in ---------------------------------------------------------------
 
 /** `deviceKeys`: whose key opens on the device yet (7c249c6b). */
-type TapOptions = PublicKeyCredentialRequestOptionsJSON & { deviceKeys?: string }
+export type TapOptions = PublicKeyCredentialRequestOptionsJSON & { deviceKeys?: string }
 
 export const loginOptions = () => request<TapOptions>('/auth/login/options', { method: 'POST' })
 
@@ -578,13 +578,16 @@ export const saveLockedCopy = (credential: string, copy: LockedCopy) =>
  * open never fails the tap: the person is signed in either way, and the signer
  * sends them to the Continue card when an app needs the key. On Safari and on an
  * iPhone it also lets the apps open with this one tap (PEEKS-24).
+ *
+ * `canLock`: whether the passkey gave its lock. False when it was not asked.
+ * `passkey`: which one answered.
  */
 export async function tapAndOpenKey<R extends { deviceKey?: DeviceKeyAnswer }>(
   options: TapOptions,
   withLock: boolean,
   verify: (body: unknown) => Promise<R>,
   signedIn: (result: R) => string | Promise<string>,
-): Promise<{ result: R; opened: boolean }> {
+): Promise<{ result: R; opened: boolean; canLock: boolean; passkey: string }> {
   const { deviceKeys: _mode, ...optionsJSON } = options
   const assertion = await startAuthentication({
     optionsJSON: withLock
@@ -595,21 +598,28 @@ export async function tapAndOpenKey<R extends { deviceKey?: DeviceKeyAnswer }>(
       : optionsJSON,
   })
   const secret = withLock ? prfSecret(assertion.clientExtensionResults) : undefined
-  const result = await verify({ ...withoutLock(assertion), canLock: secret !== undefined })
-  if (!secret || !result.deviceKey) return { result, opened: false }
+  const canLock = secret !== undefined
+  const passkey = assertion.id
+  const result = await verify({ ...withoutLock(assertion), canLock })
+  if (!secret || !result.deviceKey) return { result, opened: false, canLock, passkey }
   try {
     await receiveKey(result.deviceKey, secret, await signedIn(result), saveLockedCopy)
     await rememberPhone()
-    return { result, opened: true }
+    return { result, opened: true, canLock, passkey }
   } catch (error) {
     reportKeyFailure(error)
-    return { result, opened: false }
+    return { result, opened: false, canLock, passkey }
   } finally {
     secret.fill(0)
   }
 }
 
-export const reauthOptions = () => request<TapOptions>('/auth/reauth/options', { method: 'POST' })
+/** `openKey`: for a tap that opens the key, so passkeys that can't lock are left out (PEEKS-16). */
+export const reauthOptions = (openKey = false) =>
+  request<TapOptions>('/auth/reauth/options', {
+    method: 'POST',
+    ...(openKey ? { body: JSON.stringify({ openKey }) } : {}),
+  })
 
 export const reauthVerify = (assertion: unknown) =>
   request<{ verified: boolean; deviceKey?: DeviceKeyAnswer }>('/auth/reauth/verify', {
@@ -777,6 +787,10 @@ export interface Credential {
   transports: string[]
   createdAt: string
   lastUsedAt: string | null
+  /** Known not to lock a key (Windows Hello), on your own list only (PEEKS-16). */
+  cannotLock?: boolean
+  /** The one this sign-in was made with, on your own list only. */
+  signedInWith?: boolean
 }
 
 export const listCredentials = () =>
@@ -785,8 +799,9 @@ export const listCredentials = () =>
 export const enrolCredentialOptions = () =>
   request<PublicKeyCredentialCreationOptionsJSON>('/auth/credentials/options', { method: 'POST' })
 
+/** `credential`: the new passkey's id in {@link listCredentials}. */
 export const verifyCredential = (attestation: unknown) =>
-  request<{ verified: boolean }>('/auth/register/verify', {
+  request<{ verified: boolean; credential: string }>('/auth/register/verify', {
     method: 'POST',
     body: JSON.stringify(attestation),
   })

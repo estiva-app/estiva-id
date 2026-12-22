@@ -1,8 +1,8 @@
 /**
  * The two screens Estiva ID adds when a person's key moves to their device
  * (project "Peek, Ship and Leaf sign on your device"; approved in PEEKS-2).
- * `continue` is served at `/unlock` (7c249c6b); `cant-lock` is drawn only, for
- * the can't-lock issue.
+ * Both are served at `/unlock`: `continue` since 7c249c6b, `cant-lock` since
+ * PEEKS-16.
  *
  * - `continue`: the person is still signed in to Estiva ID, so today they would
  *   pass straight through, but this browser holds no key yet (the first open
@@ -10,7 +10,8 @@
  * - `cant-lock`: they signed in with a passkey that can't lock a key (Windows
  *   Hello, PEEKS-1). Decided 11 Dec: they choose another passkey (a phone, a
  *   security key, a password manager) or save one in the browser's password
- *   manager, with no skip.
+ *   manager, with no skip. Without another passkey to choose (`others`),
+ *   saving one is the only button (Miky, 22 Dec).
  *
  * Built from SignIn's own card, button and notice; nothing new here.
  */
@@ -24,9 +25,13 @@ interface Props {
   /** The app the person is on their way to, from the sign-in request. */
   app: string
   /** Where the passkey they used is stored, when the browser says (PEEKS-1 reads it). */
-  store?: string
+  store?: string | undefined
+  /** Whether they have another passkey to choose. */
+  others?: boolean
   busy?: KeyBusy
   error?: string | null
+  /** What the next passkey sheet is for, when one follows another. */
+  note?: string | null
   onPasskey?: () => void
   /** Opens the browser's own passkey sheet: a phone, a security key, a password manager. */
   onOther?: () => void
@@ -37,8 +42,10 @@ export function KeyOnDevice({
   stage,
   app,
   store,
+  others = true,
   busy = null,
   error = null,
+  note = null,
   onPasskey,
   onOther,
   onSaveInBrowser,
@@ -55,6 +62,7 @@ export function KeyOnDevice({
             <h2>Continue to {app}</h2>
           </div>
 
+          {note && <div className="notice ok">{note}</div>}
           {error && <ErrorNotice failure="sign-in-failed">{error}</ErrorNotice>}
 
           <button type="button" className="primary" onClick={onPasskey} disabled={busy !== null}>
@@ -70,15 +78,18 @@ export function KeyOnDevice({
           </div>
           <p className="card-note">{store ?? 'This passkey'} can't open your apps here.</p>
 
+          {note && <div className="notice ok">{note}</div>}
           {error && <ErrorNotice failure="sign-in-failed">{error}</ErrorNotice>}
 
           <div className="row" style={{ marginTop: '1rem', gap: '1rem' }}>
-            <button type="button" className="primary" onClick={onOther} disabled={busy !== null}>
-              {busy === 'other' ? 'Waiting for your passkey…' : 'Choose another passkey'}
-            </button>
+            {others && (
+              <button type="button" className="primary" onClick={onOther} disabled={busy !== null}>
+                {busy === 'other' ? 'Waiting for your passkey…' : 'Choose another passkey'}
+              </button>
+            )}
             <button
               type="button"
-              className="link"
+              className={others ? 'link' : 'primary'}
               onClick={onSaveInBrowser}
               disabled={busy !== null}
             >

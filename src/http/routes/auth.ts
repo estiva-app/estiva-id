@@ -69,6 +69,7 @@ import { getActivePubkey } from '../../domain/keys.js'
 import {
   LOCKED_KEY_VERSION,
   type LockedCopy,
+  cannotLock,
   deviceKeysFor,
   findLockedCopy,
   firstEnrolment,
@@ -87,6 +88,7 @@ import {
   SESSION_COOKIE,
   createSession,
   markReauthenticated,
+  resolveSession,
   revokeOtherSessions,
   revokeSession,
   secondsUntil,
@@ -420,14 +422,7 @@ export function authRoutes(): Hono<AppEnv> {
       }
     }
 
-    const [pubkey, { token, expiresAt }] = await Promise.all([
-      getActivePubkey(claimed.userId),
-      createSession({
-        userId: claimed.userId,
-        credentialId: credentialRowId,
-        userAgent: c.req.header('user-agent'),
-      }),
-    ])
+    const pubkey = await getActivePubkey(claimed.userId)
 
     /*
       Admission — the leg that made "add a person" three-quarters of an action
@@ -500,6 +495,30 @@ export function authRoutes(): Hono<AppEnv> {
     })
 
     /*
+      Someone adding a passkey while signed in stays in that sign-in. A second
+      one would take over the cookie and leave the first live with nothing to end
+      it: the apps opened in it would outlast a sign-out (PEEKS-16). Making the
+      passkey proved it is them, so it counts as a tap (AUT-2).
+
+      Not for an invite: its passkey may be one that never opens the key, and a
+      sign-in from before it could still add one that does. That sign-in ends.
+    */
+    const cookie = getCookie(c, SESSION_COOKIE)
+    const here = cookie ? await resolveSession(cookie) : undefined
+    if (cookie && here && !here.delegate && here.userId === claimed.userId) {
+      if (!consumed && (await markReauthenticated(here.id))) {
+        return c.json({ verified: true, pubkey, credential: credentialRowId })
+      }
+      await revokeSession(cookie)
+    }
+
+    const { token, expiresAt } = await createSession({
+      userId: claimed.userId,
+      credentialId: credentialRowId,
+      userAgent: c.req.header('user-agent'),
+    })
+
+    /*
       This path signs the person in as well, and until PEEK-69 it recorded only
       the passkey — leaving the *first* session a person ever holds as the one
       session with no record. That is the worst hole to have: it is the session
@@ -517,7 +536,7 @@ export function authRoutes(): Hono<AppEnv> {
     })
 
     setSessionCookie(c, token, expiresAt)
-    return c.json({ verified: true, pubkey })
+    return c.json({ verified: true, pubkey, credential: credentialRowId })
   })
 
   // --- Recovery (PEEK-67) -------------------------------------------------
@@ -855,10 +874,20 @@ export function authRoutes(): Hono<AppEnv> {
    * Not a sign-in: no new session, no cookie, and `expires_at` stays where the
    * sign-in put it. Only your own passkeys are offered, and only one of them
    * counts — someone else's passkey proves nothing about this session.
+   *
+   * `openKey` asks for the tap that also opens the key: the passkeys that
+   * cannot lock it are left out, since offering one fails the whole prompt
+   * (PEEKS-16). Any of them still confirms it is you.
    */
   routes.post('/auth/reauth/options', requireSession, async (c) => {
     const { userId } = c.get('session')
-    const credentials = await listActiveCredentials(userId)
+    const body = (await c.req.json().catch(() => null)) as { openKey?: unknown } | null
+    const left = body?.openKey === true ? await cannotLock(userId) : new Set<string>()
+    const credentials = (await listActiveCredentials(userId)).filter(({ id }) => !left.has(id))
+    // An empty list would offer every passkey on the device, these included.
+    if (credentials.length === 0 && left.size > 0) {
+      throw conflict('None of your passkeys can open your apps', { reason: 'cannot_lock' })
+    }
     const options = await generateAuthenticationOptions({
       rpID: cfg.RP_ID,
       userVerification: 'required',
@@ -1027,9 +1056,21 @@ export function authRoutes(): Hono<AppEnv> {
     })
   })
 
+  // `cannotLock` and `signedInWith` are what the unlock page chooses its card
+  // by (PEEKS-16).
   routes.get('/me/credentials', requireSession, async (c) => {
-    const { userId } = c.get('session')
-    return c.json({ credentials: await listCredentialSummaries(userId) })
+    const { userId, credentialId } = c.get('session')
+    const [credentials, unable] = await Promise.all([
+      listCredentialSummaries(userId),
+      cannotLock(userId),
+    ])
+    return c.json({
+      credentials: credentials.map((credential) => ({
+        ...credential,
+        cannotLock: unable.has(credential.id),
+        signedInWith: credential.id === credentialId,
+      })),
+    })
   })
 
   /**

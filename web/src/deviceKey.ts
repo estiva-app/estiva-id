@@ -650,9 +650,8 @@ export async function wipe(half: string | null = keptHalf()): Promise<void> {
 /**
  * Whether to ask a passkey for its lock at sign-in. Until the key opens on
  * everyone's devices, only a browser marked for it asks (test accounts and the
- * production probe): asking makes Windows Hello fail the whole prompt for a
- * passkey not made to lock (PEEKS-1), and the card for that is the can't-lock
- * issue's.
+ * production probe). Asking makes Windows Hello fail the whole prompt; the
+ * sign-in then asks again without it (`passkeyPrompt.ts`).
  */
 export function asksForLock(mode: string | undefined): boolean {
   if (mode === 'all') return true

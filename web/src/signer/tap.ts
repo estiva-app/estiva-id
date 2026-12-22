@@ -12,14 +12,12 @@
  * their own key.
  */
 import { announce, openPubkey } from '../deviceKey'
+import { promptClosed } from '../passkeyPrompt'
 
 /** The label on Peek's sign-in button today (`CONTINUE_LABEL` in `@estiva-app/identity`). */
 const CONTINUE_LABEL = 'Continue with passkey'
 
 type Outcome = 'opened' | 'cancelled' | 'failed' | 'signed-out'
-
-const cancelled = (error: unknown) =>
-  error instanceof DOMException && (error.name === 'NotAllowedError' || error.name === 'AbortError')
 
 async function tapAndOpen(): Promise<Outcome> {
   try {
@@ -41,7 +39,7 @@ async function tapAndOpen(): Promise<Outcome> {
     return opened ? 'opened' : 'failed'
   } catch (error) {
     if ((error as { status?: number })?.status === 401) return 'signed-out'
-    return cancelled(error) ? 'cancelled' : 'failed'
+    return promptClosed(error) ? 'cancelled' : 'failed'
   }
 }
 
