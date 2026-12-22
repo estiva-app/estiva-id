@@ -6,19 +6,41 @@
  * it frame this page (`frame-ancestors`, the registered apps on this domain)
  * and its address is a registered app's (`appAt`).
  */
-import { type KeyTrouble, onKeyChange, onKeyTrouble, openSecret, wipe } from '../deviceKey'
+import {
+  type KeyTrouble,
+  keptHalf,
+  onKeyChange,
+  onKeyTrouble,
+  openSecret,
+  rememberThisPhone,
+  wipe,
+} from '../deviceKey'
+import { REMEMBERED } from '../rememberPhone'
 import { CHECK_EVERY_MS, type LimitsAnswer, SignerFrame } from './frame'
 import type { Limits, Request } from './signer'
 
 async function fetchLimits(): Promise<LimitsAnswer> {
+  // Before asking: a sign-in may write a new half while the answer is on its way.
+  const half = keptHalf()
   const response = await fetch('/signer/limits', { credentials: 'same-origin' })
-  if (response.status === 401) return { kind: 'signed-out' }
+  if (response.status === 401) return { kind: 'signed-out', half }
   if (!response.ok) return { kind: 'unknown' }
   return { kind: 'signed-in', limits: (await response.json()) as Limits }
 }
 
 /** Safari keeps each app's frame storage apart: the app shows this page with a button, and the tap runs here (tap.ts). */
 const tapFrame = window.parent !== window && new URLSearchParams(location.search).get('tap') === '1'
+/** Loaded by Estiva ID's own page after a sign-in tap: keeps the phone's half and answers no app (rememberPhone.ts). */
+const rememberFrame = new URLSearchParams(location.search).get('remember') === '1'
+
+/** Whether the page around this one is Estiva ID's own: any other page's address cannot be read. */
+function framedByEstivaId(): boolean {
+  try {
+    return window.parent !== window && window.parent.location.origin === location.origin
+  } catch {
+    return false
+  }
+}
 
 // A key this browser kept and then lost, or cannot read back (PEEKS-6: Safari
 // on iPhone asked again after a restart). The signer reports nothing itself:
@@ -28,7 +50,13 @@ onKeyTrouble((what) => {
   lost = what
 })
 
-if (tapFrame) {
+if (rememberFrame) {
+  if (framedByEstivaId()) {
+    void rememberThisPhone()
+      .catch(() => undefined) // Not remembered: the first app asks for a tap, as before.
+      .finally(() => window.parent.postMessage(REMEMBERED, location.origin))
+  }
+} else if (tapFrame) {
   void import('./tap')
     .then(({ mountTap }) => mountTap(document.body))
     .catch(() => {
