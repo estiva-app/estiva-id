@@ -110,7 +110,7 @@ describe('checking the sign-in', () => {
       pubkey: bytesToHex(schnorr.getPublicKey(other)),
       secretKey: other,
     }
-    const posts: { result?: string }[] = []
+    const posts: (Reply | SignedOutNotice)[] = []
     let dropped = () => {}
     let dropping: Promise<void> = Promise.resolve()
     const reached = new Promise<void>((started) => {
@@ -134,8 +134,9 @@ describe('checking the sign-in', () => {
     await reached
     dropped()
     await vi.waitFor(() => expect(posts.length).toBeGreaterThan(0))
-    expect(posts.map((reply) => reply.result === 'auth_url')).toEqual([false])
-    expect(JSON.parse(posts[0]?.result ?? '{}').pubkey).toBe(pubkey)
+    const results = posts.map((reply) => ('result' in reply ? reply.result : reply.error))
+    expect(results).not.toContain('auth_url')
+    expect(JSON.parse(results[0] ?? '{}').pubkey).toBe(pubkey)
   })
 
   it('stops signing in a tab left open once a later check finds the sign-in ended', async () => {
