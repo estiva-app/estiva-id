@@ -78,7 +78,7 @@ interface Held {
   since: number
   /** Whether the app was sent the challenge: once, never again. */
   told: boolean
-  /** Whether the key's store did not answer when it was last tried: it is read again soon. */
+  /** Whether it waits for the key's store to answer, not for a tap. */
   silent: boolean
 }
 
@@ -151,6 +151,7 @@ export class SignerFrame {
     if (found.kind === 'unknown') {
       // Keep what we knew: an offline open must not cost a passkey tap.
       if (this.signIn.state === 'unknown') return
+      this.storeSilent = false // tried again, with the sign-in we know
       return this.retryHeld()
     }
     if (found.kind === 'signed-out') {
@@ -191,9 +192,15 @@ export class SignerFrame {
   /** While a key left by another person is being dropped: a request that arrives then waits, rather than ask for a tap. */
   private settling: Promise<void> | undefined
 
+  /**
+   * The key's store did not answer when it was last read (PEE-107). Nobody knows whose key it holds, so a request that
+   * needs it waits, unread, until the store answers and a check has dropped a key left by another person.
+   */
+  private storeSilent = false
+
   private async dropOtherKey(pubkey: string): Promise<void> {
     const key = await this.deps.openKey()
-    // Not known yet whose key it is: it signs for nobody but its own person anyway (`keyFor`).
+    this.storeSilent = key === 'no-answer'
     if (key === 'no-answer') return
     // The key alone: the phone's half may be the new person's, and an old one opens nothing for them.
     if (key && key.pubkey !== pubkey) await this.deps.wipe(null)
@@ -203,28 +210,24 @@ export class SignerFrame {
   async retryHeld(): Promise<void> {
     const held = this.held
     this.held = []
-    for (let next = held.shift(); next; next = held.shift()) {
-      const silent = await this.attempt(next.request, next.origin, next)
-      if (!silent) continue
-      // The store is silent for all of them: each would wait out its own read, one after another.
-      this.held.push(...held.map((rest) => ({ ...rest, silent: true })))
-      return
-    }
+    for (const before of held) await this.attempt(before.request, before.origin, before)
   }
 
   private reading = false
 
-  /** While a held request waits on a store that did not answer, the store is read again, and the request with it. */
+  /** While a request waits on a store that did not answer, the store is read again; its answer runs a whole check. */
   private async readAgain(): Promise<void> {
     if (this.reading) return
     this.reading = true
     try {
       while (this.held.some((held) => held.silent)) {
-        await new Promise((resolve) => setTimeout(resolve, READ_AGAIN_MS))
         this.held = this.held.filter(
           (held) => held.told || this.now() - held.since < KEEP_UNTOLD_MS,
         )
-        if (this.held.some((held) => held.silent)) await this.retryHeld()
+        if (!this.held.some((held) => held.silent)) return
+        // Another person may have signed in meanwhile: only a check knows whether this key is theirs.
+        if ((await this.deps.openKey()) !== 'no-answer') await this.check()
+        await new Promise((resolve) => setTimeout(resolve, READ_AGAIN_MS))
       }
     } finally {
       this.reading = false
@@ -236,27 +239,34 @@ export class SignerFrame {
     await this.attempt(request, origin)
   }
 
+  /** The open key for a request; not read at all while its store is known to be silent. */
+  private async keyForRequest(): Promise<OpenKey | 'no-answer' | undefined> {
+    if (this.storeSilent) return 'no-answer'
+    const key = await this.deps.openKey()
+    if (key === 'no-answer') this.storeSilent = true
+    return key
+  }
+
   /**
    * Answer a request, or hold it. `before` is a held request being retried: it
-   * is never challenged twice, and never answered as another person. True when
-   * the key's store did not answer.
+   * is never challenged twice, and never answered as another person.
    */
-  private async attempt(request: Request, origin: string, before?: Held): Promise<boolean> {
+  private async attempt(request: Request, origin: string, before?: Held): Promise<void> {
     const heldFor = before?.pubkey
     if (heldFor === undefined && this.stale()) await this.check()
     if (heldFor === undefined) await this.settling?.catch(() => undefined)
     if (this.signIn.state === 'unknown') {
       // Never known who is signed in (offline from the start): no answer, and
       // the app keeps asking Estiva ID.
-      return false
+      return
     }
     if (this.signIn.state === 'signed-out') {
       this.deps.post({ id: request.id, error: 'not_signed_in' }, origin)
-      return false
+      return
     }
     const { limits } = this.signIn
     const app = appAt(this.signIn, origin)
-    if (!app) return false // not a registered app: no answer at all
+    if (!app) return // not a registered app: no answer at all
     this.answered = origin
     if (ACTS_AS_PERSON.has(request.method)) {
       // A held request binds the page to the person it was held for, not to whoever is signed in by its retry.
@@ -265,16 +275,17 @@ export class SignerFrame {
         // Never as the person signed in since, and not even who that is: the page starts over with a new signer
         // (PEEKS-20; Miky, 21 Dec 2026). Every sign-in in Peek, Ship and Leaf loads one, via Estiva ID and back.
         this.deps.post({ id: request.id, error: 'not_signed_in' }, origin)
-        return false
+        return
       }
     }
     if (heldFor !== undefined && heldFor !== limits.pubkey) {
       // Another person signed in while it waited: the app asked for someone else.
       this.deps.post({ id: request.id, error: 'not_signed_in' }, origin)
-      return false
+      return
     }
     const { reply, waiting } = await answer(request, app, limits, {
-      openKey: this.deps.openKey,
+      openKey: () => this.keyForRequest(),
+      storeSilent: () => this.storeSilent,
       unlockUrl: (a) => this.deps.unlockUrl(a.name.replace(/^Estiva /, '')),
     })
     if (waiting) {
@@ -288,11 +299,10 @@ export class SignerFrame {
       })
       if (reply === undefined) {
         void this.readAgain().catch(() => undefined)
-        return true
+        return
       }
-      if (before?.told) return false
+      if (before?.told) return
     }
     this.deps.post(reply, origin)
-    return false
   }
 }

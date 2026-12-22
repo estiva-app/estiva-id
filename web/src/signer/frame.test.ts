@@ -466,7 +466,9 @@ describe('the key’s store does not answer (PEE-107)', () => {
     await vi.advanceTimersByTimeAsync(READ_AGAIN_MS)
     t.open({ pubkey, secretKey })
     await vi.advanceTimersByTimeAsync(READ_AGAIN_MS)
-    expect(t.posts.map((p) => (p.reply as { id: string }).id).sort()).toEqual(['a', 'b', 'c'])
+    expect(t.posts.map((p) => p.reply)).toEqual(
+      ['a', 'b', 'c'].map((id) => ({ id, result: expect.stringContaining('"sig"') })),
+    )
   })
 
   it('answers a request already waiting on the card, though the store was silent when the card opened the key', async () => {
@@ -480,6 +482,41 @@ describe('the key’s store does not answer (PEE-107)', () => {
     expect(t.posts).toHaveLength(2)
     expect(t.posts[0]?.reply).toMatchObject({ result: 'auth_url' })
     expect(t.posts[1]?.reply).not.toMatchObject({ result: 'auth_url' })
+  })
+
+  it('says not even who is signed in until the store answers, so the app counts it as silent', async () => {
+    const t = setup(signIn, 'no-answer')
+    await t.frame.handle({ id: 'who', method: 'get_public_key' }, PEEK)
+    await vi.advanceTimersByTimeAsync(5 * READ_AGAIN_MS)
+    expect(t.posts).toEqual([])
+    t.open({ pubkey, secretKey })
+    await vi.advanceTimersByTimeAsync(READ_AGAIN_MS)
+    expect(t.posts.map((p) => p.reply)).toEqual([{ id: 'who', result: pubkey }])
+  })
+
+  it('still says at once that a key does not open on devices, and refuses what the app may not sign', async () => {
+    const t = setup({ kind: 'signed-in', limits: { ...limits, deviceKeys: false } }, 'no-answer')
+    await t.frame.handle({ id: 'who', method: 'get_public_key' }, PEEK)
+    await t.frame.handle(signRequest(), PEEK)
+    expect(t.posts.map((p) => p.reply)).toMatchObject([
+      { id: 'who', result: pubkey },
+      { id: 'r1', error: 'not_on_device' },
+    ])
+  })
+
+  it('drops another person’s key once the store answers, and opens the new person’s with no tap', async () => {
+    const other = schnorr.utils.randomPrivateKey()
+    const otherPubkey = bytesToHex(schnorr.getPublicKey(other))
+    const t = setup({ kind: 'signed-in', limits: { ...limits, pubkey: otherPubkey } }, 'no-answer')
+    // With the first person's key gone, the phone's half brings the new person's.
+    t.wipe.mockImplementation(async () => t.open({ pubkey: otherPubkey, secretKey: other }))
+    await t.frame.check()
+    await t.frame.handle(signRequest(), PEEK)
+    t.open({ pubkey, secretKey })
+    await vi.advanceTimersByTimeAsync(READ_AGAIN_MS)
+    expect(t.posts.map((p) => p.reply)).toEqual([
+      { id: 'r1', result: expect.stringContaining(`"pubkey":"${otherPubkey}"`) },
+    ])
   })
 
   it('still tells the app when the sign-in ends meanwhile', async () => {

@@ -64,6 +64,8 @@ export interface OpenKey {
 export interface SignerDeps {
   /** The open key on this browser, if any; `'no-answer'` while its store has not said (PEE-107). */
   openKey: () => Promise<OpenKey | 'no-answer' | undefined>
+  /** Whether the key's store is known not to answer now. */
+  storeSilent?: () => boolean
   /** Where an app sends the person to open the key. */
   unlockUrl: (app: SignerApp) => string
 }
@@ -128,6 +130,9 @@ export async function answer(
     case 'ping':
       return done({ id, result: 'pong' })
     case 'get_public_key':
+      // Silent with the rest: an app that hears this answer takes the signer for reachable, and then waits 30 s for
+      // a signature before it says anything (PEE-107).
+      if (deps.storeSilent?.() && limits.deviceKeys && !limits.delegated) return { waiting: true }
       return done({ id, result: limits.pubkey })
     case 'sign_event': {
       const template = parseTemplate(params[0])
