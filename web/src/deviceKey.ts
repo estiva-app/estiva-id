@@ -425,6 +425,11 @@ const CHANNEL = 'estiva-device-key'
 // the two together bring the key back, and nothing asks for a tap. A week
 // without use, cleared history or a sign-out loses a half, and a tap is asked.
 //
+// The tap that signs a person in happens on Estiva ID's own page, whose storage
+// no app's frame shares, and only a page at HALF_PATH can write the half. So
+// that page loads the signer once in a frame of its own (rememberPhone.ts), and
+// the apps open with no tap of their own (PEEKS-24).
+//
 // why: https://github.com/estiva-app/estiva-docs/blob/main/decisions/a-persons-key-lives-only-on-their-devices-and-a-lost-key-is-replaced-not-restored.md
 
 /** The cookie's name; the server drops it from every request under the same one. */
@@ -439,12 +444,20 @@ const COPY_ID = /^[0-9a-f]{32}$/
 const copyAad = (pubkey: string, id: string) =>
   buf(utf8ToBytes(`estiva device copy v1:${pubkey}:${id}`))
 
-/** In an app's page, on a browser that wipes the frame's storage when it quits (WebKit). */
-function wipesOnQuit(): boolean {
+/** Safari, and every browser on iPhone. */
+export function isWebKit(): boolean {
   try {
-    if (window.parent === window) return false
     const agent = navigator.userAgent
     return /AppleWebKit\//.test(agent) && !/(Chrome|Chromium|Edg|OPR|Firefox)\//.test(agent)
+  } catch {
+    return false
+  }
+}
+
+/** In a frame, on a browser that wipes the frame's storage when it quits (WebKit). */
+function wipesOnQuit(): boolean {
+  try {
+    return window.parent !== window && isWebKit()
   } catch {
     return false
   }
@@ -474,6 +487,11 @@ function writeHalf(value: string | undefined): void {
   } catch {
     // No cookies here: the key is kept as before, and a quit asks for a tap.
   }
+}
+
+/** Drop a half that opens nothing, unless a new sign-in has put another in its place meanwhile. */
+function dropHalf(value: string): void {
+  if (readHalf()?.value === value) writeHalf(undefined)
 }
 
 const copyUrl = (id: string) => `/signer-copies/${id}`
@@ -509,21 +527,41 @@ async function remember(secretKey: Uint8Array): Promise<void> {
   if (response.ok) writeHalf(`${id}.${b64u(half)}`)
 }
 
-/** After a failed ask, the signer's checks wait this long before asking Estiva ID again. */
+/**
+ * In the frame Estiva ID's own page loads after a tap that opened the key
+ * (rememberPhone.ts): a new half and copy, made for the sign-in that tap
+ * started. A half already here belongs to an earlier sign-in, whose copy is
+ * gone, so it is never kept.
+ */
+export async function rememberThisPhone(): Promise<void> {
+  if (!wipesOnQuit()) return
+  remembered = true
+  const open = await openSecret()
+  if (!open) return
+  try {
+    await remember(open.secretKey)
+  } finally {
+    open.secretKey.fill(0)
+  }
+}
+
+/** After a failed ask, the signer's checks wait this long before asking Estiva ID again with the same half. */
 const RECALL_AGAIN_MS = 60_000
-let recallFailedAt = Number.NEGATIVE_INFINITY
+let recallFailed: { value: string; at: number } | undefined
 
 /** The key, from the phone's half and Estiva ID's copy; undefined when either is gone. */
 async function recall(): Promise<Uint8Array | undefined> {
   if (!wipesOnQuit()) return undefined
   const kept = readHalf()
-  if (!kept || Date.now() - recallFailedAt < RECALL_AGAIN_MS) return undefined
+  if (!kept) return undefined
+  if (recallFailed?.value === kept.value && Date.now() - recallFailed.at < RECALL_AGAIN_MS)
+    return undefined
   try {
     const response = await fetch(copyUrl(kept.id), { credentials: 'same-origin' })
     if (!response.ok) {
-      recallFailedAt = Date.now()
+      recallFailed = { value: kept.value, at: Date.now() }
       // Gone with a sign-out or a new key: this half opens nothing now. A network error keeps it.
-      if (response.status === 404 || response.status === 401) writeHalf(undefined)
+      if (response.status === 404 || response.status === 401) dropHalf(kept.value)
       return undefined
     }
     const copy = (await response.json()) as LockedCopy
@@ -539,10 +577,10 @@ async function recall(): Promise<Uint8Array | undefined> {
     writeHalf(kept.value)
     return secretKey
   } catch (error) {
-    recallFailedAt = Date.now()
+    recallFailed = { value: kept.value, at: Date.now() }
     // A half that does not open its copy opens nothing: dropped, so the next open makes a new one.
     // A network error keeps it.
-    if (error instanceof DOMException && error.name === 'OperationError') writeHalf(undefined)
+    if (error instanceof DOMException && error.name === 'OperationError') dropHalf(kept.value)
     return undefined
   }
 }

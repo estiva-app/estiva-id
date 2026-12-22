@@ -182,6 +182,68 @@ describe('the key, after Safari quits', () => {
   })
 })
 
+describe('one tap on Estiva ID’s own page (PEEKS-24)', () => {
+  /** An iPhone right after that tap: the key is in the page's own storage, which its hidden frame shares. */
+  async function signedInByTap(
+    cookies: Record<string, string>,
+    server: ReturnType<typeof estivaId>,
+  ) {
+    framed(SAFARI, cookies, memoryStore(), server)
+    const page = await signerPage()
+    await page.keep(secretKey)
+    await page.rememberThisPhone()
+  }
+
+  it('opens the key in an app’s frame that never held it, with no tap there', async () => {
+    const cookies: Record<string, string> = {}
+    const server = estivaId()
+    await signedInByTap(cookies, server)
+
+    framed(SAFARI, cookies, memoryStore(), server)
+    expect((await (await signerPage()).openSecret())?.pubkey).toBe(pubkey)
+  })
+
+  it('replaces a half left by an earlier sign-in, whose copy is gone', async () => {
+    const cookies: Record<string, string> = {}
+    await signedInByTap(cookies, estivaId())
+    // The earlier sign-in ended: Estiva ID holds none of its copies.
+    const server = estivaId()
+    await signedInByTap(cookies, server)
+
+    framed(SAFARI, cookies, memoryStore(), server)
+    expect((await (await signerPage()).openSecret())?.pubkey).toBe(pubkey)
+  })
+
+  it('survives another open app that was still asking with the old half', async () => {
+    const cookies: Record<string, string> = {}
+    await signedInByTap(cookies, estivaId())
+    const oldHalf = cookies.estiva_half
+
+    // Ship's tab asks with the old half; the new sign-in lands before the answer.
+    const server = estivaId()
+    let answer = () => {}
+    const held = new Promise<void>((resolve) => {
+      answer = resolve
+    })
+    framed(SAFARI, cookies, memoryStore(), {
+      ...server,
+      fetch: async (url, init) => {
+        await held
+        return server.fetch(url, init)
+      },
+    })
+    const ship = await signerPage()
+    const asking = ship.openSecret()
+    // Its request is out once the empty store has answered.
+    await vi.waitFor(() => expect(cookies.estiva_half).toBe(oldHalf))
+    for (let turn = 0; turn < 20; turn++) await Promise.resolve()
+    cookies.estiva_half = `${'a'.repeat(32)}.${'A'.repeat(43)}`
+    answer()
+    expect(await asking).toBeUndefined()
+    expect(cookies.estiva_half).toBe(`${'a'.repeat(32)}.${'A'.repeat(43)}`)
+  })
+})
+
 describe('on a browser that keeps the frame’s storage', () => {
   it('keeps no copy at Estiva ID and no half in a cookie (Chrome)', async () => {
     const cookies: Record<string, string> = {}

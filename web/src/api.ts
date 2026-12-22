@@ -19,6 +19,7 @@ import {
   withoutLock,
 } from './deviceKey'
 import { reportError } from './errorReports'
+import { rememberPhone } from './rememberPhone'
 
 /** A key that would not open is reported, never shown: the sign-in worked. */
 const reportKeyFailure = (error: unknown) => reportError(error, 'error')
@@ -575,7 +576,8 @@ export const saveLockedCopy = (credential: string, copy: LockedCopy) =>
  * passkey for its lock when `withLock`, sends the server the tap without the
  * lock, and opens or locks the key with what it answers. A key that fails to
  * open never fails the tap: the person is signed in either way, and the signer
- * sends them to the Continue card when an app needs the key.
+ * sends them to the Continue card when an app needs the key. On Safari and on an
+ * iPhone it also lets the apps open with this one tap (PEEKS-24).
  */
 export async function tapAndOpenKey<R extends { deviceKey?: DeviceKeyAnswer }>(
   options: TapOptions,
@@ -597,6 +599,7 @@ export async function tapAndOpenKey<R extends { deviceKey?: DeviceKeyAnswer }>(
   if (!secret || !result.deviceKey) return { result, opened: false }
   try {
     await receiveKey(result.deviceKey, secret, await signedIn(result), saveLockedCopy)
+    await rememberPhone()
     return { result, opened: true }
   } catch (error) {
     reportKeyFailure(error)
