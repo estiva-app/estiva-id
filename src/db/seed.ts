@@ -41,7 +41,9 @@ interface SeedApp {
  * address (LEAFO-12). None for an app this deployment registered no address for.
  */
 export function signedOutUri(app: { redirectUris: () => string[] }): string | null {
-  const [uri] = app.redirectUris()
+  const uris = app.redirectUris()
+  // A developer's local address may be listed beside the real one, and first.
+  const uri = uris.find((address) => address.startsWith('https:')) ?? uris[0]
   return uri ? new URL('/signed-out.html', uri).toString() : null
 }
 

@@ -41,9 +41,9 @@
  *
  * A `GET` end-session endpoint can be reached by any page or link, and a
  * sign-out deletes what the person typed and never sent. So only a tab that
- * comes from a registered app, or from a page of ours, signs out at once: from
- * anywhere else the person is asked first, as OIDC RP-Initiated Logout §2 has
- * it, and the answer is a POST only our own page can make
+ * comes from the app it names signs out at once: from anywhere else the person
+ * is asked first, as OIDC RP-Initiated Logout §2 has it. The answer, like Estiva
+ * ID's own Sign out, is a POST only our own page can make
  * (`middleware/same-origin.ts`).
  */
 import { type Context, Hono } from 'hono'
@@ -51,14 +51,13 @@ import { deleteCookie, getCookie } from 'hono/cookie'
 import { z } from 'zod'
 import { findAppPolicy } from '../../domain/apps.js'
 import { recordAudit } from '../../domain/audit.js'
-import { isRegisteredRedirectOrigin, isRegisteredRedirectUri } from '../../domain/authorization.js'
+import { isRegisteredRedirectUri } from '../../domain/authorization.js'
 import { deviceKeysFor } from '../../domain/locked-keys.js'
 import { SESSION_COOKIE, resolveSession, revokeSession } from '../../domain/sessions.js'
 import { loadPagesToClear } from '../../domain/signed-out-pages.js'
 import { badRequest } from '../../errors.js'
 import type { AppEnv } from '../app.js'
 import { DEVICE_HALF_COOKIE, DEVICE_HALF_PATH } from '../middleware/device-half.js'
-import { ownOrigins } from '../middleware/same-origin.js'
 import { signOutNextPage, signOutPage } from '../sign-out-pages.js'
 
 const requestSchema = z.object({
@@ -108,16 +107,18 @@ async function readRequest(params: Record<string, string>): Promise<SignOutReque
 
 /**
  * The origin that sent the tab here, when it is one that may sign the person
- * out without asking. A picture or a script in an app's page is not the tab.
+ * out without asking: the app's that the sign-out names. A picture or a script in an app's
+ * page is not the tab. Not Estiva ID's own either: `/unlock?return=…` goes on to
+ * an address the link named, so a link could borrow it. Our own Sign out posts.
  */
-async function senderToTrust(c: Context<AppEnv>): Promise<string | undefined> {
+function senderToTrust(c: Context<AppEnv>, request: SignOutRequest): string | undefined {
   const loadedAs = c.req.header('sec-fetch-dest')
   if (loadedAs !== undefined && loadedAs !== 'document') return undefined
   const referrer = c.req.header('referer')
   if (!referrer || !URL.canParse(referrer)) return undefined
   const { origin } = new URL(referrer)
-  if (ownOrigins().has(origin)) return origin
-  return (await isRegisteredRedirectOrigin(origin)) ? origin : undefined
+  // The app names itself, and the sign-out ends on its own registered address: another app's page cannot do it for it.
+  return request.clientId && origin === new URL(request.end).origin ? origin : undefined
 }
 
 export function logoutRoutes(): Hono<AppEnv> {
@@ -141,9 +142,7 @@ export function logoutRoutes(): Hono<AppEnv> {
     deleteCookie(c, DEVICE_HALF_COOKIE, { path: DEVICE_HALF_PATH, secure: true })
     // Sign-out wipes the key opened on this browser (7c249c6b): the browser is
     // told to clear Estiva ID's storage before our page runs. Only for a person
-    // whose key opens on their device, so nobody else's is touched. Their other
-    // app tabs' signers are told by the page, so those apps show their sign-in
-    // screen at once rather than at the signer's next check (PEEKS-20).
+    // whose key opens on their device, so nobody else's is touched.
     const wipesKey = Boolean(session && !session.delegate && (await deviceKeysFor(session.userId)))
     if (wipesKey) c.header('Clear-Site-Data', '"storage"')
 
@@ -162,17 +161,19 @@ export function logoutRoutes(): Hono<AppEnv> {
     // Never kept: a replayed copy would go through the apps without ending the session.
     c.header('Cache-Control', 'no-store')
     const pages = await loadPagesToClear(startedBy)
-    return c.html(signOutPage({ pages, end: request.end, tellSigners: wipesKey }))
+    // The page wipes that key as well: Safari clears nothing on the header, and a session already over sends none.
+    const forgetKey = !session?.delegate
+    return c.html(signOutPage({ pages, end: request.end, forgetKey }))
   }
 
   routes.get('/logout', async (c) => {
     const request = await readRequest(c.req.query())
-    const sender = await senderToTrust(c)
+    const sender = senderToTrust(c, request)
     if (!sender) return c.redirect(`/sign-out${new URL(c.req.url).search}`, 302)
     return signOut(c, request, sender)
   })
 
-  /** "Sign out" pressed on our own page: `sameOriginWrites` refuses it from any other. */
+  /** Sign out pressed on a page of ours: `sameOriginWrites` refuses it from any other. */
   routes.post('/logout', async (c) => signOut(c, await readRequest(c.req.query())))
 
   routes.get('/logout/next', (c) => {

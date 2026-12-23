@@ -27,6 +27,8 @@ const after = <T>(ms: number | null | undefined, value: () => T, signal?: AbortS
 export class FakeTab {
   readonly shown: string[] = []
   readonly told: string[] = []
+  /** Estiva ID's own storage on this browser: whether a person's opened key is still in it. */
+  holdsKey = true
   endedAt: number | undefined
   private readonly storage = new Map<string, string>()
   private page = 0
@@ -51,6 +53,8 @@ export class FakeTab {
         setTimeout(() => {
           if (this.page === page) run()
         }, ms),
+      localStorage: { removeItem: () => {} },
+      indexedDB: { open: () => this.keyStore() },
       BroadcastChannel: class {
         constructor(readonly name: string) {}
         postMessage = (message: string) => void told.push(`${this.name}: ${message}`)
@@ -74,6 +78,23 @@ export class FakeTab {
     }
     const told = this.told
     new Function(...Object.keys(scope), script)(...Object.values(scope))
+  }
+
+  private keyStore() {
+    const all: { oncomplete?: () => void; objectStore: () => { clear: () => void } } = {
+      objectStore: () => ({
+        clear: () =>
+          queueMicrotask(() => {
+            this.holdsKey = false
+            all.oncomplete?.()
+          }),
+      }),
+    }
+    const open: { onsuccess?: () => void; result: object } = {
+      result: { transaction: () => all, close: () => {} },
+    }
+    queueMicrotask(() => open.onsuccess?.())
+    return open
   }
 
   /** The newest navigation wins, and the page before stays until the next one answers. */

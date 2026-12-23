@@ -16,7 +16,7 @@ afterEach(() => void vi.useRealTimers())
 async function signOut(web: ConstructorParameters<typeof FakeTab>[0], pages = Object.keys(web)) {
   const tab = new FakeTab(web)
   const startedAt = Date.now()
-  tab.open(signOutPage({ pages, end: END, tellSigners: false }))
+  tab.open(signOutPage({ pages, end: END, forgetKey: false }))
   await vi.advanceTimersByTimeAsync(20_000)
   return { shown: tab.shown, took: (tab.endedAt ?? Number.POSITIVE_INFINITY) - startedAt }
 }

@@ -3,6 +3,7 @@
  *
  * why: https://github.com/estiva-app/estiva-docs/blob/main/decisions/signing-out-clears-what-every-app-keeps-on-that-computer-what-you-read-and-what-you-typed.md
  */
+import { config } from '../config.js'
 import { query } from '../db/pool.js'
 
 export interface SignedOutPageRow {
@@ -19,7 +20,8 @@ const parsed = (address: string): URL | undefined => {
   }
 }
 
-const isLocal = (url: URL) => url.hostname === 'localhost' || url.hostname === '127.0.0.1'
+/** A developer's app, taken only by a service that runs on the same machine. */
+const isLocal = (url: URL) => url.hostname === 'localhost' && config().RP_ID === 'localhost'
 
 /**
  * An app's signed-out page, if the tab may be sent there: https, and on the origin of one of the app's own redirect

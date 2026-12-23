@@ -195,7 +195,12 @@ export function App() {
         await wipeKey()
         // The same way out as an app's: it ends the session, goes through every app so each clears what it keeps, and
         // comes back here to sign in (LEAFO-12).
-        window.location.assign('/logout')
+        const form = Object.assign(document.createElement('form'), {
+          method: 'post',
+          action: '/logout',
+        })
+        document.body.append(form)
+        form.submit()
       }}
     >
       Sign out

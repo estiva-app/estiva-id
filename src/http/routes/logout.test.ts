@@ -8,9 +8,9 @@
  * double-click into an error page.
  */
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
-import { config, resetConfigForTests } from '../../config.js'
+import { resetConfigForTests } from '../../config.js'
 import { closePool, query } from '../../db/pool.js'
-import { createSession, resolveSession } from '../../domain/sessions.js'
+import { createSession, resolveSession, revokeSession } from '../../domain/sessions.js'
 import { createUserWithKey } from '../../domain/users.js'
 import { prepareDatabase, truncateAll } from '../../test/db.js'
 import { FakeTab, appPage } from '../../test/tab.js'
@@ -168,6 +168,7 @@ describe('GET /logout, for a person whose key opens on the device (PEEKS-20)', (
     expect(response.headers.get('cache-control')).toBe('no-store')
     const tab = await goThrough(response)
     expect(tab.told).toEqual([`${DEVICE_KEY_CHANNEL}: changed`])
+    expect(tab.holdsKey).toBe(false)
     expect(tab.shown.at(-1)).toBe(`${REDIRECT}?state=opaque-state`)
     expect(await resolveSession(sessionToken)).toBeUndefined()
   })
@@ -179,14 +180,21 @@ describe('GET /logout, for a person whose key opens on the device (PEEKS-20)', (
     })
     const response = await logout(logoutUrl(), `estiva_id_session=${agent.token}`)
     expect(response.headers.get('clear-site-data')).toBeNull()
-    expect((await goThrough(response)).told).toEqual([])
+    const tab = await goThrough(response)
+    expect(tab.told).toEqual([])
+    expect(tab.holdsKey).toBe(true)
+  })
+
+  it('takes the key a sign-in that was already over left on the browser', async () => {
+    await revokeSession(sessionToken)
+    expect((await goThrough(await logout(logoutUrl(), cookie))).holdsKey).toBe(false)
   })
 
   it('cannot be made to run script through the address it goes on to', () => {
     const page = signOutPage({
       pages: [],
       end: 'https://ship.test/callback?x=</script><script>alert(1)</script>"',
-      tellSigners: true,
+      forgetKey: true,
     })
     expect(page).not.toContain('</script><script>alert(1)')
     // One script element, the page's own, however the address spells its tags.
@@ -201,7 +209,10 @@ describe('which apps a sign-out goes through (LEAFO-12)', () => {
   })
 
   it('goes through every app from Estiva ID’s own page, and ends on its sign-in', async () => {
-    const response = await logout('/logout', cookie, { referer: `${config().ISSUER_URL}/` })
+    const response = await app.request('/logout', {
+      method: 'POST',
+      headers: { cookie, 'sec-fetch-site': 'same-origin' },
+    })
     expect((await goThrough(response)).shown).toEqual([PEEK_PAGE, SHIP_PAGE, '/'])
     expect(await resolveSession(sessionToken)).toBeUndefined()
   })
@@ -226,13 +237,21 @@ describe('a sign-out that did not start in an app (LEAFO-12)', () => {
   it.each([
     ['a link on another site', { referer: 'https://elsewhere.test/page' }],
     ['a link that says nothing about where it was', { referer: '' }],
+    ['a link through Estiva ID’s Continue page', { referer: 'http://localhost:8787/unlock' }],
     ['an address that only begins like an app’s', { referer: 'https://ship.test.attacker.test/' }],
+    ['another registered app’s page', { referer: 'https://peek.test/' }],
     ['a picture in an app’s own page', { 'sec-fetch-dest': 'image' }],
   ])('asks first, and signs nobody out: %s', async (_, headers) => {
     const response = await logout(logoutUrl(), cookie, headers)
     expect(response.status).toBe(302)
     expect(response.headers.get('location')).toBe(logoutUrl().replace('/logout', '/sign-out'))
     expect(response.headers.get('set-cookie')).toBeNull()
+    expect(await resolveSession(sessionToken)).toBeDefined()
+  })
+
+  it('asks first when an app’s page opens the bare address, which names no app', async () => {
+    const response = await logout('/logout', cookie)
+    expect(response.headers.get('location')).toBe('/sign-out')
     expect(await resolveSession(sessionToken)).toBeDefined()
   })
 

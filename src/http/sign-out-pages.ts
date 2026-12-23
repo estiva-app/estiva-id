@@ -16,6 +16,10 @@
 
 /** The channel Estiva ID's pages and its signer frames share on a browser (`web/src/deviceKey.ts`, `CHANNEL`). */
 export const DEVICE_KEY_CHANNEL = 'estiva-device-key'
+/** Where that key is kept, and the note that it is (`web/src/deviceKey.ts`: `DB`, `STORE`, `WITNESS`). */
+export const DEVICE_KEY_DB = 'estiva-device-key'
+export const DEVICE_KEY_STORE = 'key'
+export const DEVICE_KEY_NOTE = 'estiva.deviceKey.kept'
 
 /** The `<meta>` an app's signed-out page carries (`@estiva-app/identity`, `SIGNED_OUT_PAGE_MARKER`). */
 export const SIGNED_OUT_PAGE_MARKER = 'signed-out-page'
@@ -28,7 +32,7 @@ export const STEP_MS = 1000
 export const TOTAL_MS = 3000
 /** No app is started with less than this left: a page may hold the tab 500 ms, and it has to load. */
 const LEAST_MS = 700
-/** Blank until then: a quick pass would only flash. */
+/** Blank until the sign-out has taken this long: a quick one would only flash. */
 const WORDS_AFTER_MS = 1000
 
 const STATE_KEY = 'estiva-id.sign-out'
@@ -51,7 +55,8 @@ function go(){
   location.replace(page);
   setTimeout(go,Math.max(0,Math.min(${STEP_MS},s.until-Date.now())));
 }
-setTimeout(function(){document.body.textContent='Signing out\\u2026'},${WORDS_AFTER_MS});
+var begun=read();
+setTimeout(function(){document.body.textContent='Signing out\\u2026'},begun?Math.max(0,begun.until-${TOTAL_MS - WORDS_AFTER_MS}-Date.now()):${WORDS_AFTER_MS});
 `
 
 function page(script: string, noScript = ''): string {
@@ -67,17 +72,33 @@ export interface SignOutPass {
   pages: string[]
   /** Where the sign-out ends: already checked as the app's registered address, or a path of ours. */
   end: string
-  /** Tell the signers on this browser that the sign-in changed (PEEKS-20). */
-  tellSigners: boolean
+  /**
+   * Wipe the key opened on this browser, then tell its signers, so the person's open app tabs show their sign-in
+   * screen at once rather than at the signer's next check (PEEKS-20).
+   */
+  forgetKey: boolean
 }
 
 /** The first page: asks every app at once for its signed-out page, then goes to the first that has one. */
-export function signOutPage({ pages, end, tellSigners }: SignOutPass): string {
-  const tell = tellSigners
-    ? `try{var c=new BroadcastChannel(${literal(DEVICE_KEY_CHANNEL)});c.postMessage('changed');c.close()}catch(e){}`
-    : ''
+export function signOutPage({ pages, end, forgetKey }: SignOutPass): string {
+  const forget = forgetKey
+    ? `new Promise(function(done){
+  setTimeout(done,${ASK_MS});
+  localStorage.removeItem(${literal(DEVICE_KEY_NOTE)});
+  var open=indexedDB.open(${literal(DEVICE_KEY_DB)},1);
+  open.onupgradeneeded=function(){open.result.createObjectStore(${literal(DEVICE_KEY_STORE)})};
+  open.onerror=done;
+  open.onsuccess=function(){
+    var all=open.result.transaction(${literal(DEVICE_KEY_STORE)},'readwrite');
+    all.objectStore(${literal(DEVICE_KEY_STORE)}).clear();
+    all.oncomplete=all.onabort=function(){open.result.close();done()};
+  };
+}).catch(function(){}).then(function(){
+  try{var c=new BroadcastChannel(${literal(DEVICE_KEY_CHANNEL)});c.postMessage('changed');c.close()}catch(e){}
+})`
+    : 'Promise.resolve()'
   return page(
-    `${GO}${tell}
+    `${GO}
 var END=${literal(end)},until=Date.now()+${TOTAL_MS};
 function asked(page){
   var stop=new AbortController();setTimeout(function(){stop.abort()},${ASK_MS});
@@ -87,7 +108,8 @@ function asked(page){
     .catch(function(){return false})
     .then(function(there){return there?page:null});
 }
-Promise.all(${literal(pages)}.map(asked)).then(function(found){
+var forgotten=${forget};
+Promise.all(${literal(pages)}.map(asked)).then(function(found){return forgotten.then(function(){return found})}).then(function(found){
   sessionStorage.setItem(KEY,JSON.stringify({left:found.filter(Boolean),end:END,until:until}));
   go();
 }).catch(function(){location.replace(END)});`,

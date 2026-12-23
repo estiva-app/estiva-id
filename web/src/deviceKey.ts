@@ -20,6 +20,7 @@ const SALT = new Uint8Array(sha256(utf8ToBytes('estiva key lock v1')))
 const INFO = new Uint8Array(utf8ToBytes('estiva key lock'))
 /** A copy on a plain ArrayBuffer, which WebCrypto's types ask for. */
 const buf = (bytes: Uint8Array) => new Uint8Array(bytes)
+// The server's sign-out page empties this store too (src/http/sign-out-pages.ts, DEVICE_KEY_DB): rename both together.
 const DB = 'estiva-device-key'
 const STORE = 'key'
 const ENTRY = 'current'

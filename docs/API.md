@@ -446,7 +446,7 @@ them; kind:0 is replaceable, so it is a rewrite and safe to run twice.
 | Method | Path | Auth | Notes |
 | --- | --- | --- | --- |
 | `GET` | `/logout` | — | RP-initiated logout. Revokes the session, sends the tab through each app's signed-out page, and ends at the app. |
-| `POST` | `/logout` | — | The answer to "Sign out?". Same-origin only. |
+| `POST` | `/logout` | — | Sign out pressed on Estiva ID's own pages. Same-origin only. |
 | `GET` | `/logout/next` | — | Where an app's signed-out page sends the tab back to. |
 
 ```
@@ -470,7 +470,9 @@ once and for at most 800 ms. The tab then opens each one that is, except the app
 the sign-out came from, which cleared before it left. Each clears what it keeps
 in the browser and sends the tab back to `/logout/next`. An app that has no page,
 or that stops answering, is passed over and clears when it is next opened. The
-whole pass takes at most 3 s, whatever the apps do (LEAFO-12, SPEC §4.4).
+whole pass is cut off after 3 s: no app is started that could not finish in it. A page
+that is shown and never sends the tab back is the app's own fault, which its
+fallback refresh bounds (LEAFO-12, SPEC §4.4).
 
 **Idempotent.** Logging out a browser that has no session is not an error: the
 caller's intent is "make there be no session", and there being none already
@@ -483,10 +485,11 @@ succeeds.** Every app asks for a passkey the next time it boots. Closing the
 remaining window needs PEEK-108 or a per-call revocation check.
 
 **It asks first unless an app sent the tab.** Signing out deletes what the person
-typed and never sent, so a link must not do it. When the `Referer` is neither a
-registered app's origin nor Estiva ID's own, or the request is not for a page
+typed and never sent, so a link must not do it. When the `Referer` is not the
+origin of the app the sign-out names, or the request is not for a page
 (`Sec-Fetch-Dest`), nothing is revoked: the answer is a `302` to `/sign-out`,
-which asks "Sign out?" and posts the same address on a yes. An app must
+which asks "Sign out?" and posts the same address on a yes. Estiva ID's own Sign
+out is that same `POST`. An app must
 therefore leave its `Referrer-Policy` at the browser's default, or at least send
 its origin.
 

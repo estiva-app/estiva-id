@@ -13,7 +13,7 @@ export function SignOut({ onCancel }: { onCancel: () => void }) {
           <h2>Sign out?</h2>
         </div>
         <p className="card-note">
-          You leave every app on this computer, and text you haven’t sent is deleted.
+          This signs you out of every app in this browser. Anything not sent or saved is deleted.
         </p>
         <form className="row" method="post" action={`/logout${window.location.search}`}>
           <button type="submit" className="primary">
