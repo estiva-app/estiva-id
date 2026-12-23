@@ -314,6 +314,19 @@ describe('an app that was open before the new sign-in (PEEKS-24)', () => {
     expect(key(await page.openSecret())?.pubkey).toBe(second)
   })
 
+  it('keeps the key a tap just opened when it hears late that the earlier sign-in ended (PEEKS-32)', async () => {
+    framed(CHROME, {}, memoryStore(), estivaId())
+    const page = await signerPage()
+    await page.keep(secretKey)
+    const kept = Date.now()
+    // Asked before the tap and answered after it: the key belongs to the new sign-in.
+    await checks(async () => ({ kind: 'signed-out', half: null, askedAt: kept - 5_000 }))
+    expect(key(await page.openSecret())?.pubkey).toBe(pubkey)
+    // Asked after it: that sign-in has ended.
+    await checks(async () => ({ kind: 'signed-out', half: null, askedAt: kept + 1 }))
+    expect(key(await page.openSecret())).toBeUndefined()
+  })
+
   it('leaves the new half alone when it hears late that the earlier sign-in ended', async () => {
     const cookies: Record<string, string> = {}
     framed(SAFARI, cookies, memoryStore(), estivaId())

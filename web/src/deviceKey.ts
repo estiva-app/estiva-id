@@ -637,12 +637,25 @@ export async function openPubkey(): Promise<string | undefined> {
   }
 }
 
+/** Whether the key here was kept at or after `when`. A note from the future (the clock was set back) says nothing. */
+async function keptSince(when: number): Promise<boolean> {
+  try {
+    const mark = await run<{ at?: number } | undefined>('readonly', (store) => store.get(MARK))
+    return mark?.at !== undefined && mark.at >= when && mark.at <= Date.now()
+  } catch {
+    return false
+  }
+}
+
 /**
  * Forget the key on this browser, and the phone's half when it is still `half`:
  * a new sign-in may have written its own meanwhile, and that one stays
- * (PEEKS-24). Null leaves any half alone.
+ * (PEEKS-24). Null leaves any half alone. `askedAt`: when Estiva ID was asked
+ * and found nobody signed in. A key kept since is a newer sign-in's: a slow
+ * answer from before the tap must not take it (PEEKS-32).
  */
-export async function wipe(half: string | null = keptHalf()): Promise<void> {
+export async function wipe(half: string | null = keptHalf(), askedAt?: number): Promise<void> {
+  if (askedAt !== undefined && (await keptSince(askedAt))) return
   // Announced only when there was a key, so a page that hears its own wipe
   // (the signer) checks once more and stops, rather than wiping in a loop.
   if (!(await openPubkey())) {

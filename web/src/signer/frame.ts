@@ -16,6 +16,9 @@
  * in view with nothing to read, kept showing the page until its next read. Only
  * an app this page has answered hears it, and only when a sign-in it answered
  * for ends.
+ *
+ * An app on its sign-in screen hears the opposite, `{ result: "signed_in" }` with no id (PEEKS-32; SPEC §4.3): somebody
+ * signed in on this browser after it was told nobody was, or in another person's place. It names nobody: the app asks.
  */
 import {
   type Limits,
@@ -51,7 +54,8 @@ export const RECHECK_SIGNED_OUT_MS = 10_000
 export type LimitsAnswer =
   | { kind: 'signed-in'; limits: Limits }
   /** `half`: the phone's half when this was asked, the only one a sign-out may drop (`wipe`). */
-  | { kind: 'signed-out'; half?: string | null }
+  /** `askedAt`: when it was asked. A key kept since belongs to a newer sign-in, and stays. */
+  | { kind: 'signed-out'; half?: string | null; askedAt?: number }
   | { kind: 'unknown' }
 
 /** Told unasked when the sign-in ends: no id, since it answers no request (an app may send any id, "" included). */
@@ -59,13 +63,18 @@ export interface SignedOutNotice {
   error: 'not_signed_in'
 }
 
+/** Told unasked when somebody is signed in again: a hint to ask who, never proof of it. No id, as above. */
+export interface SignedInNotice {
+  result: 'signed_in'
+}
+
 export interface FrameDeps {
   fetchLimits: () => Promise<LimitsAnswer>
   openKey: () => Promise<OpenKey | 'no-answer' | undefined>
-  wipe: (half?: string | null) => Promise<void>
+  wipe: (half?: string | null, askedAt?: number) => Promise<void>
   unlockUrl: (appName: string) => string
-  /** Send a reply, or the unasked notice, to the app at `origin`. */
-  post: (reply: Reply | SignedOutNotice, origin: string) => void
+  /** Send a reply, or an unasked notice, to the app at `origin`. */
+  post: (reply: Reply | SignedOutNotice | SignedInNotice, origin: string) => void
   now?: () => number
 }
 
@@ -97,6 +106,12 @@ export class SignerFrame {
   private answeredAs: string | undefined
   /** Whether the app has heard, unasked, that the person it was answered as is no longer the one signed in. */
   private toldSwitched = false
+  /** Who framed this page and asked it something, answered or not: told of a sign-in only once known as a registered app. */
+  private asker: string | undefined
+  /** Who the last definite check found signed in: null for nobody, undefined before the first. */
+  private lastFound: string | null | undefined
+  /** Somebody signed in since a check found nobody, or another person, and the app has not heard. */
+  private signInUntold = false
 
   constructor(private readonly deps: FrameDeps) {}
 
@@ -167,7 +182,8 @@ export class SignerFrame {
     if (found.kind === 'signed-out') {
       const ended = this.signIn.state === 'signed-in'
       this.signIn = { state: 'signed-out' }
-      await this.deps.wipe(found.half)
+      this.lastFound = null
+      await this.deps.wipe(found.half, found.askedAt)
       const held = this.held
       this.held = []
       for (const { request, origin } of held) {
@@ -178,6 +194,9 @@ export class SignerFrame {
       return
     }
     this.signIn = { state: 'signed-in', limits: found.limits }
+    if (this.lastFound !== undefined && this.lastFound !== found.limits.pubkey)
+      this.signInUntold = true
+    this.lastFound = found.limits.pubkey
     // Another person signed in in the app's person's place: that sign-in has ended too (SPEC §4.3), once per switch.
     if (
       this.answered &&
@@ -190,13 +209,29 @@ export class SignerFrame {
     }
     // The app's person is signed in again: a later switch away is told again.
     if (this.answeredAs === found.limits.pubkey) this.toldSwitched = false
-    this.settling = this.dropOtherKey(found.limits.pubkey)
+    const dropping = this.dropOtherKey(found.limits.pubkey)
+    this.settling = dropping.then(() => undefined)
+    let open: boolean
     try {
-      await this.settling
+      open = await dropping
     } finally {
       this.settling = undefined
     }
+    this.tellSignedIn(found.limits, open)
     await this.retryHeld()
+  }
+
+  /**
+   * Somebody signed in again: the app hears it, once. Only when it can go on without a tap: the key is open, or never
+   * opens on devices. Told earlier, a tab nobody looks at would end up on the Continue card. A page that already
+   * answered as one person tells of that person only, since it would refuse to say who anybody else is.
+   */
+  private tellSignedIn(limits: Limits, open: boolean): void {
+    if (!this.signInUntold || !this.asker || !appAt(this.signIn, this.asker)) return
+    if (this.answeredAs && this.answeredAs !== limits.pubkey) return
+    if (!open && limits.deviceKeys && !limits.delegated) return
+    this.signInUntold = false
+    this.deps.post({ result: 'signed_in' }, this.asker)
   }
 
   /** While a key left by another person is being dropped: a request that arrives then waits, rather than ask for a tap. */
@@ -208,12 +243,15 @@ export class SignerFrame {
    */
   private storeSilent = false
 
-  private async dropOtherKey(pubkey: string): Promise<void> {
+  /** Whether the key open now is this person's. */
+  private async dropOtherKey(pubkey: string): Promise<boolean> {
     const key = await this.deps.openKey()
     this.storeSilent = key === 'no-answer'
-    if (key === 'no-answer') return
+    if (key === 'no-answer' || !key) return false
+    if (key.pubkey === pubkey) return true
     // The key alone: the phone's half may be the new person's, and an old one opens nothing for them.
-    if (key && key.pubkey !== pubkey) await this.deps.wipe(null)
+    await this.deps.wipe(null)
+    return false
   }
 
   /** The key may have opened: answer what was waiting on it. */
@@ -246,6 +284,7 @@ export class SignerFrame {
 
   /** One request from the page that framed this one. */
   async handle(request: Request, origin: string): Promise<void> {
+    this.asker = origin
     await this.attempt(request, origin)
   }
 
