@@ -37,6 +37,15 @@ interface SeedApp {
 }
 
 /**
+ * Where a sign-out clears an app of ours: `/signed-out.html` on the app's own
+ * address (LEAFO-12). None for an app this deployment registered no address for.
+ */
+export function signedOutUri(app: { redirectUris: () => string[] }): string | null {
+  const [uri] = app.redirectUris()
+  return uri ? new URL('/signed-out.html', uri).toString() : null
+}
+
+/**
  * Apps default to whatever this deployment allows, rather than a hardcoded
  * hostname — the relay's address differs per workspace and per environment, and
  * `SIGN_NIP98_ALLOWED_URL_PREFIXES` is already the single place that says it.
@@ -509,14 +518,15 @@ export async function seedApps(): Promise<void> {
   for (const app of SEED_APPS) {
     await query(
       `insert into app_credentials
-         (client_id, name, allowed_kinds, nip98_url_prefixes, relay_auth_urls, redirect_uris)
-       values ($1, $2, $3, $4, $5, $6)
+         (client_id, name, allowed_kinds, nip98_url_prefixes, relay_auth_urls, redirect_uris, signed_out_uri)
+       values ($1, $2, $3, $4, $5, $6, $7)
        on conflict (client_id) do update
          set name = excluded.name,
              allowed_kinds = excluded.allowed_kinds,
              nip98_url_prefixes = excluded.nip98_url_prefixes,
              relay_auth_urls = excluded.relay_auth_urls,
              redirect_uris = excluded.redirect_uris,
+             signed_out_uri = excluded.signed_out_uri,
              updated_at = now()`,
       [
         app.clientId,
@@ -528,6 +538,7 @@ export async function seedApps(): Promise<void> {
         app.nip98UrlPrefixes.length > 0 ? app.nip98UrlPrefixes : relayPrefixes(),
         app.relayAuthUrls(),
         app.redirectUris(),
+        signedOutUri(app),
       ],
     )
   }

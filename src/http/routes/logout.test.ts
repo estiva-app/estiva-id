@@ -7,14 +7,15 @@
  * reach, and a logout that `401`s when there is nothing to revoke turns a
  * double-click into an error page.
  */
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
-import { resetConfigForTests } from '../../config.js'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { config, resetConfigForTests } from '../../config.js'
 import { closePool, query } from '../../db/pool.js'
 import { createSession, resolveSession } from '../../domain/sessions.js'
 import { createUserWithKey } from '../../domain/users.js'
 import { prepareDatabase, truncateAll } from '../../test/db.js'
+import { FakeTab, appPage } from '../../test/tab.js'
 import { createApp } from '../app.js'
-import { DEVICE_KEY_CHANNEL, signedOutPage } from './logout.js'
+import { DEVICE_KEY_CHANNEL, signOutPage } from '../sign-out-pages.js'
 
 const app = createApp()
 
@@ -31,8 +32,36 @@ function logoutUrl(overrides: Record<string, string> = {}) {
   return `/logout?${params.toString()}`
 }
 
-const logout = (url: string, cookie?: string) =>
-  app.request(url, { headers: cookie ? { cookie } : {} })
+/** The tab arrives from Ship, as its Sign out sends it, unless told otherwise. */
+const logout = (url: string, cookie?: string, headers: Record<string, string> = {}) =>
+  app.request(url, {
+    headers: { referer: 'https://ship.test/', ...(cookie ? { cookie } : {}), ...headers },
+  })
+
+const PEEK_PAGE = 'https://peek.test/signed-out.html'
+const SHIP_PAGE = 'https://ship.test/signed-out.html'
+
+/** Where the tab goes from the page it was answered with, when every app answers. */
+async function goThrough(response: Response) {
+  expect(response.status).toBe(200)
+  const tab = new FakeTab({ [PEEK_PAGE]: appPage(), [SHIP_PAGE]: appPage() })
+  const html = await response.text()
+  vi.useFakeTimers()
+  try {
+    tab.open(html)
+    await vi.advanceTimersByTimeAsync(5_000)
+  } finally {
+    vi.useRealTimers()
+  }
+  return tab
+}
+
+const setApp = (clientId: string, redirectUri: string, signedOutUri: string | null) =>
+  query('update app_credentials set redirect_uris = $1, signed_out_uri = $2 where client_id = $3', [
+    [redirectUri],
+    signedOutUri,
+    clientId,
+  ])
 
 let ada: Awaited<ReturnType<typeof createUserWithKey>>
 let sessionToken: string
@@ -44,10 +73,8 @@ beforeAll(async () => {
 
 beforeEach(async () => {
   await truncateAll()
-  await query('update app_credentials set redirect_uris = $1 where client_id = $2', [
-    [REDIRECT],
-    CLIENT,
-  ])
+  await setApp(CLIENT, REDIRECT, SHIP_PAGE)
+  await setApp('estiva-peek', 'https://peek.test/callback', PEEK_PAGE)
   ada = await createUserWithKey({ email: 'ada@example.test', displayName: 'Ada' })
   const session = await createSession({ userId: ada.id })
   sessionToken = session.token
@@ -60,12 +87,8 @@ afterAll(async () => {
 
 describe('GET /logout', () => {
   it('revokes the session and sends the person back to the app', async () => {
-    const response = await logout(logoutUrl(), cookie)
-    expect(response.status).toBe(302)
-
-    const target = new URL(response.headers.get('location') ?? '')
-    expect(target.origin + target.pathname).toBe(REDIRECT)
-    expect(target.searchParams.get('state')).toBe('opaque-state')
+    const tab = await goThrough(await logout(logoutUrl(), cookie))
+    expect(tab.shown.at(-1)).toBe(`${REDIRECT}?state=opaque-state`)
 
     // The actual point: the session is gone server-side, so the next silent
     // probe from any app finds nothing.
@@ -103,14 +126,13 @@ describe('GET /logout', () => {
    */
   it('is idempotent — logging out twice is not an error', async () => {
     await logout(logoutUrl(), cookie)
-    const second = await logout(logoutUrl(), cookie)
-    expect(second.status).toBe(302)
+    const tab = await goThrough(await logout(logoutUrl(), cookie))
+    expect(tab.shown).toEqual([PEEK_PAGE, `${REDIRECT}?state=opaque-state`])
   })
 
   it('succeeds for a browser that never had a session', async () => {
-    const response = await logout(logoutUrl())
-    expect(response.status).toBe(302)
-    expect(new URL(response.headers.get('location') ?? '').origin).toBe('https://ship.test')
+    const tab = await goThrough(await logout(logoutUrl()))
+    expect(tab.shown).toEqual([PEEK_PAGE, `${REDIRECT}?state=opaque-state`])
   })
 
   it('records who was logged out, and how', async () => {
@@ -142,30 +164,94 @@ describe('GET /logout, for a person whose key opens on the device (PEEKS-20)', (
 
   it('tells the signers on the browser, then goes on to the app with its state', async () => {
     const response = await logout(logoutUrl(), cookie)
-    expect(response.status).toBe(200)
     expect(response.headers.get('clear-site-data')).toBe('"storage"')
     expect(response.headers.get('cache-control')).toBe('no-store')
-    const page = await response.text()
-    expect(page).toContain(`new BroadcastChannel(${JSON.stringify(DEVICE_KEY_CHANNEL)})`)
-    expect(page).toContain(`location.replace(${JSON.stringify(`${REDIRECT}?state=opaque-state`)})`)
+    const tab = await goThrough(response)
+    expect(tab.told).toEqual([`${DEVICE_KEY_CHANNEL}: changed`])
+    expect(tab.shown.at(-1)).toBe(`${REDIRECT}?state=opaque-state`)
     expect(await resolveSession(sessionToken)).toBeUndefined()
   })
 
-  it('leaves the person’s key and their open apps alone when their agent’s session signs out', async () => {
+  it('leaves the person’s key and its signers alone when their agent’s session signs out', async () => {
     const agent = await createSession({
       userId: ada.id,
       delegate: { clientId: CLIENT, tag: 'Ada’s Claude' },
     })
     const response = await logout(logoutUrl(), `estiva_id_session=${agent.token}`)
-    expect(response.status).toBe(302)
     expect(response.headers.get('clear-site-data')).toBeNull()
-    expect(await response.text()).not.toContain('BroadcastChannel')
+    expect((await goThrough(response)).told).toEqual([])
   })
 
   it('cannot be made to run script through the address it goes on to', () => {
-    const page = signedOutPage('https://ship.test/callback?x=</script><script>alert(1)</script>"')
+    const page = signOutPage({
+      pages: [],
+      end: 'https://ship.test/callback?x=</script><script>alert(1)</script>"',
+      tellSigners: true,
+    })
     expect(page).not.toContain('</script><script>alert(1)')
     // One script element, the page's own, however the address spells its tags.
     expect(page.toLowerCase().split('<script').length - 1).toBe(1)
+  })
+})
+
+describe('which apps a sign-out goes through (LEAFO-12)', () => {
+  it('goes through the other apps, and not the one it came from, which cleared before it left', async () => {
+    const tab = await goThrough(await logout(logoutUrl(), cookie))
+    expect(tab.shown).toEqual([PEEK_PAGE, `${REDIRECT}?state=opaque-state`])
+  })
+
+  it('goes through every app from Estiva ID’s own page, and ends on its sign-in', async () => {
+    const response = await logout('/logout', cookie, { referer: `${config().ISSUER_URL}/` })
+    expect((await goThrough(response)).shown).toEqual([PEEK_PAGE, SHIP_PAGE, '/'])
+    expect(await resolveSession(sessionToken)).toBeUndefined()
+  })
+
+  it.each([
+    ['on another address than the app’s own', 'https://attacker.test/signed-out.html'],
+    ['without https', 'http://peek.test/signed-out.html'],
+  ])('never sends the tab to a page %s', async (_, page) => {
+    await setApp('estiva-peek', 'https://peek.test/callback', page)
+    const response = await logout(logoutUrl(), cookie)
+    expect(await response.text()).not.toContain(page)
+  })
+
+  it('leaves a disabled app out', async () => {
+    await query("update app_credentials set status = 'disabled' where client_id = 'estiva-peek'")
+    const tab = await goThrough(await logout(logoutUrl(), cookie))
+    expect(tab.shown).toEqual([`${REDIRECT}?state=opaque-state`])
+  })
+})
+
+describe('a sign-out that did not start in an app (LEAFO-12)', () => {
+  it.each([
+    ['a link on another site', { referer: 'https://elsewhere.test/page' }],
+    ['a link that says nothing about where it was', { referer: '' }],
+    ['an address that only begins like an app’s', { referer: 'https://ship.test.attacker.test/' }],
+    ['a picture in an app’s own page', { 'sec-fetch-dest': 'image' }],
+  ])('asks first, and signs nobody out: %s', async (_, headers) => {
+    const response = await logout(logoutUrl(), cookie, headers)
+    expect(response.status).toBe(302)
+    expect(response.headers.get('location')).toBe(logoutUrl().replace('/logout', '/sign-out'))
+    expect(response.headers.get('set-cookie')).toBeNull()
+    expect(await resolveSession(sessionToken)).toBeDefined()
+  })
+
+  const answer = (headers: Record<string, string>) =>
+    app.request(logoutUrl(), { method: 'POST', headers: { cookie, ...headers } })
+
+  it('signs out of every app, the named one too, once the person says so', async () => {
+    const response = await answer({ 'sec-fetch-site': 'same-origin' })
+    expect((await goThrough(response)).shown).toEqual([
+      PEEK_PAGE,
+      SHIP_PAGE,
+      `${REDIRECT}?state=opaque-state`,
+    ])
+    expect(await resolveSession(sessionToken)).toBeUndefined()
+  })
+
+  it('takes that answer from no other page', async () => {
+    const response = await answer({ 'sec-fetch-site': 'cross-site', origin: 'https://evil.test' })
+    expect(response.status).toBe(403)
+    expect(await resolveSession(sessionToken)).toBeDefined()
   })
 })

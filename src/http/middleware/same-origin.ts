@@ -51,7 +51,8 @@ function fromAnotherPage(fetchSite: string | undefined, origin: string | undefin
   return !ownOrigins().has(origin)
 }
 
-function ownOrigins(): Set<string> {
+/** Estiva ID's own addresses. */
+export function ownOrigins(): Set<string> {
   const cfg = config()
   return new Set([new URL(cfg.ISSUER_URL).origin, ...cfg.RP_ORIGINS.map((o) => new URL(o).origin)])
 }

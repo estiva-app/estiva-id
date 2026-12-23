@@ -16,6 +16,7 @@ import { PasskeysCard } from './PasskeysCard'
 import { ProfileCard } from './ProfileCard'
 import { SecurityCard } from './SecurityCard'
 import { SignIn } from './SignIn'
+import { SignOut } from './SignOut'
 import { Unlock } from './Unlock'
 import { afterSignIn, nextAfterSignIn, returnTo } from './returnTo'
 
@@ -32,7 +33,6 @@ import {
   getProfile,
   listCredentials,
   listOwnBots,
-  logout,
 } from './api'
 import { announce, openPubkey, wipe as wipeKey } from './deviceKey'
 import { reportFailure } from './errorReports'
@@ -166,6 +166,9 @@ export function App() {
     navigate('/')
   }, [navigate])
 
+  // Before the account: somebody whose sign-in is over is still asked, since the apps may keep what they read.
+  if (path === '/sign-out') return <SignOut onCancel={() => navigate('/')} />
+
   if (state.kind === 'loading') {
     return <div className="centered">Loading your account…</div>
   }
@@ -190,10 +193,9 @@ export function App() {
       className="link"
       onClick={async () => {
         await wipeKey()
-        await logout()
-        // The wipe told the signers before the sign-out reached the server: told again, they find it ended (PEEKS-20).
-        announce()
-        setState({ kind: 'signed-out' })
+        // The same way out as an app's: it ends the session, goes through every app so each clears what it keeps, and
+        // comes back here to sign in (LEAFO-12).
+        window.location.assign('/logout')
       }}
     >
       Sign out
