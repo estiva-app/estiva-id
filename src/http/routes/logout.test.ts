@@ -274,3 +274,32 @@ describe('a sign-out that did not start in an app (LEAFO-12)', () => {
     expect(await resolveSession(sessionToken)).toBeDefined()
   })
 })
+
+describe('the apps a sign-out could not reach (LEAFO-12)', () => {
+  const noteSet = (response: Response) =>
+    response.headers.getSetCookie().find((set) => set.startsWith('estiva_signed_out='))
+
+  it('leaves a new note at every sign-out, which the apps can read', async () => {
+    const note = noteSet(await logout(logoutUrl(), cookie))
+    expect(note).toMatch(/^estiva_signed_out=\d+; /)
+    expect(note).not.toMatch(/httponly/i)
+  })
+
+  it('ends the sign-in a sign-out with no network left, at the next request', async () => {
+    const response = await app.request('/me', {
+      headers: { cookie: `${cookie}; estiva_signed_out=1700.unheard` },
+    })
+    expect(response.status).toBe(401)
+    expect(await resolveSession(sessionToken)).toBeUndefined()
+    // The same number, so an app that has cleared for it does not clear again.
+    expect(noteSet(response)).toMatch(/^estiva_signed_out=1700; /)
+  })
+
+  it('leaves somebody who signed in since signed in', async () => {
+    const response = await app.request('/me', {
+      headers: { cookie: `${cookie}; estiva_signed_out=1700` },
+    })
+    expect(response.status).toBe(200)
+    expect(await resolveSession(sessionToken)).toBeDefined()
+  })
+})

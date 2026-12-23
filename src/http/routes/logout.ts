@@ -47,17 +47,14 @@
  * (`middleware/same-origin.ts`).
  */
 import { type Context, Hono } from 'hono'
-import { deleteCookie, getCookie } from 'hono/cookie'
 import { z } from 'zod'
 import { findAppPolicy } from '../../domain/apps.js'
-import { recordAudit } from '../../domain/audit.js'
 import { isRegisteredRedirectUri } from '../../domain/authorization.js'
-import { deviceKeysFor } from '../../domain/locked-keys.js'
-import { SESSION_COOKIE, resolveSession, revokeSession } from '../../domain/sessions.js'
 import { loadPagesToClear } from '../../domain/signed-out-pages.js'
 import { badRequest } from '../../errors.js'
 import type { AppEnv } from '../app.js'
-import { DEVICE_HALF_COOKIE, DEVICE_HALF_PATH } from '../middleware/device-half.js'
+import { endSignIn } from '../end-sign-in.js'
+import { noteSignOut } from '../middleware/sign-out-note.js'
 import { signOutNextPage, signOutPage } from '../sign-out-pages.js'
 
 const requestSchema = z.object({
@@ -133,30 +130,8 @@ export function logoutRoutes(): Hono<AppEnv> {
      * The apps are gone through all the same: a session that was already over
      * says nothing about what they still keep.
      */
-    const token = getCookie(c, SESSION_COOKIE)
-    const session = token ? await resolveSession(token) : undefined
-
-    if (token) await revokeSession(token)
-    deleteCookie(c, SESSION_COOKIE, { path: '/' })
-    // The phone's half goes too: its copy went with the sign-in (PEEKS-6).
-    deleteCookie(c, DEVICE_HALF_COOKIE, { path: DEVICE_HALF_PATH, secure: true })
-    // Sign-out wipes the key opened on this browser (7c249c6b): the browser is
-    // told to clear Estiva ID's storage before our page runs. Only for a person
-    // whose key opens on their device, so nobody else's is touched.
-    const wipesKey = Boolean(session && !session.delegate && (await deviceKeysFor(session.userId)))
-    if (wipesKey) c.header('Clear-Site-Data', '"storage"')
-
-    if (session) {
-      await recordAudit({
-        actorType: 'user',
-        actorUserId: session.userId,
-        ...(request.clientId ? { actorClientId: request.clientId } : {}),
-        action: 'session.revoke',
-        outcome: 'success',
-        detail: { via: 'end_session' },
-        requestId: c.get('requestId'),
-      })
-    }
+    const session = await endSignIn(c, request.clientId)
+    noteSignOut(c)
 
     // Never kept: a replayed copy would go through the apps without ending the session.
     c.header('Cache-Control', 'no-store')

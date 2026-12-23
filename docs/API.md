@@ -469,7 +469,12 @@ registered a signed-out page (`app_credentials.signed_out_uri`, seeded as
 once and for at most 800 ms. The tab then opens each one that is, except the app
 the sign-out came from, which cleared before it left. Each clears what it keeps
 in the browser and sends the tab back to `/logout/next`. An app that has no page,
-or that stops answering, is passed over and clears when it is next opened. The
+or that stops answering, is passed over and clears when it is next opened: the
+answer sets `estiva_signed_out`, a cookie on the domain Estiva ID shares with its
+apps that holds a number new at every sign-out, and an app that last cleared for
+another number clears before it draws. An app writes the cookie itself as it signs
+somebody out, ending in `.unheard`, so a sign-out pressed with no network counts
+too: the first request that brings that ending here ends the sign-in. The
 whole pass is cut off after 3 s: no app is started that could not finish in it. A page
 that is shown and never sends the tab back is the app's own fault, which its
 fallback refresh bounds (LEAFO-12, SPEC §4.4).
