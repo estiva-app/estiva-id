@@ -102,6 +102,10 @@ export interface Freezes {
   allMs: number
 }
 
+/** How much of what a page asked for its copy had: every word there is. */
+const COPY_HAD = ['all', 'some', 'none'] as const
+type CopyHad = (typeof COPY_HAD)[number]
+
 export interface PageTiming {
   app: string
   release: string
@@ -129,6 +133,13 @@ export interface PageTiming {
   relayAsks?: number
   /** A page load in an app that keeps a copy: whether it held anything before the open. */
   kept?: boolean
+  /**
+   * A page load in an app that keeps a copy: how much of what the page asked for it had, and whether it has let data
+   * go to make room since it was started empty.
+   * why: https://github.com/estiva-app/estiva-docs/blob/main/decisions/a-page-load-timing-also-says-how-much-of-the-page-the-saved-copy-had-and-whether-the-copy-ever-let-data-go.md
+   */
+  copyHad?: CopyHad
+  copyLetGo?: boolean
   /** The open's slowest relay request, when the browser sent its wait. */
   slowestRelay?: SlowestRelay
   /** The open's freezes, when its browser reports them: missing is not "none". */
@@ -189,6 +200,9 @@ export function rebuildTiming(
   }
   // Whether anything was kept belongs to a page load: a move inside the app keeps what the page already has.
   const kept = how !== 'in-app' && typeof input.kept === 'boolean' ? { kept: input.kept } : {}
+  const copyHad = COPY_HAD.find((word) => how !== 'in-app' && word === input.copyHad)
+  const copyLetGo =
+    how !== 'in-app' && typeof input.copyLetGo === 'boolean' ? { copyLetGo: input.copyLetGo } : {}
   const slowest = readSlowestRelay(input, waitMs)
   const freezes = readFreezes(input, waitMs)
   return {
@@ -197,6 +211,8 @@ export function rebuildTiming(
     ...spent,
     ...asks,
     ...kept,
+    ...(copyHad ? { copyHad } : {}),
+    ...copyLetGo,
     ...(slowest ? { slowestRelay: slowest } : {}),
     ...(freezes ? { freezes } : {}),
     app: known.app,
@@ -286,6 +302,8 @@ export function sentryTransaction(timing: PageTiming, eventId: string, now: numb
       screen: timing.screen,
       how: timing.how,
       ...openKind(timing),
+      ...(timing.copyHad ? { copy_had: timing.copyHad } : {}),
+      ...(timing.copyLetGo !== undefined ? { copy_let_go: timing.copyLetGo ? 'yes' : 'no' } : {}),
       ready: timing.ready,
       browser: timing.browser.name,
     },

@@ -310,6 +310,42 @@ describe('POST /timing', () => {
     expect(sentCalls()[0]?.body).not.toContain('plantedtitle')
   })
 
+  it('says how much of the page the copy had, and whether the copy has let data go, on a page load only', async () => {
+    await send(personToken, {
+      ...timing(),
+      how: 'reload',
+      kept: true,
+      copyHad: 'none',
+      copyLetGo: true,
+    })
+    expect(sentEvent().tags).toMatchObject({ copy_had: 'none', copy_let_go: 'yes' })
+    sentry.mockClear()
+    await send(personToken, {
+      ...timing(),
+      how: 'reload',
+      kept: true,
+      copyHad: 'all',
+      copyLetGo: false,
+    })
+    expect(sentEvent().tags).toMatchObject({ copy_had: 'all', copy_let_go: 'no' })
+    sentry.mockClear()
+    await send(personToken, { ...timing(), how: 'in-app', copyHad: 'all', copyLetGo: false })
+    expect(sentEvent().tags).not.toHaveProperty('copy_had')
+    expect(sentEvent().tags).not.toHaveProperty('copy_let_go')
+  })
+
+  it('leaves out how much the copy had when it is not one of the three words, and a let-go that is not yes or no', async () => {
+    await send(personToken, {
+      ...timing(),
+      how: 'reload',
+      copyHad: 'plantedtitle',
+      copyLetGo: 'plantedaddress',
+    })
+    expect(sentEvent().tags).not.toHaveProperty('copy_had')
+    expect(sentEvent().tags).not.toHaveProperty('copy_let_go')
+    expect(sentCalls()[0]?.body).not.toMatch(/planted/)
+  })
+
   it('sends the slowest relay request — its wait, kind, whether it waited for the connection, and the kinds it asked, sorted once each — on the open’s span', async () => {
     await send(personToken, {
       ...timing(),
