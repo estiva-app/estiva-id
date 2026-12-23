@@ -10,7 +10,7 @@
  */
 import { createHash, randomBytes } from 'node:crypto'
 import { config } from '../config.js'
-import { query, queryOne } from '../db/pool.js'
+import { query, queryOne, withTransaction } from '../db/pool.js'
 
 export const SESSION_COOKIE = 'estiva_id_session'
 
@@ -41,6 +41,33 @@ function hashToken(token: string): Buffer {
 }
 
 /**
+ * How long a replaced cookie still answers: long enough for the requests that
+ * were on their way. Refusing one would tell an open app its person signed out.
+ */
+const REPLACED_TOKEN_SECONDS = 10
+
+/**
+ * The id of the session whose token hashes to `$1`, or did before the person
+ * signed in again (`renewSignIn`). `use` is for a request that uses the
+ * session: a replaced token does so for {@link REPLACED_TOKEN_SECONDS} only.
+ * `end` is for ending it or signing in over it, which it always may.
+ */
+function sessionIdSql(to: 'use' | 'end'): string {
+  return `(select id from sessions where token_hash = $1
+           union all
+           select session_id from replaced_session_tokens where token_hash = $1
+             ${to === 'use' ? `and replaced_at > now() - make_interval(secs => ${REPLACED_TOKEN_SECONDS})` : ''}
+           limit 1)`
+}
+
+/**
+ * The tap a request with token `$1` may lean on. A replaced token has none: it
+ * never passes for the tap that replaced it (`requireRecentTap`).
+ */
+const TAP_SQL =
+  'case when token_hash = $1 then authenticated_at else to_timestamp(0) end as authenticated_at'
+
+/**
  * The condition for a session that can still be used, for `sessions` under
  * `alias`. Every query that asks "is this sign-in live?" uses it, so the idle
  * end cannot be forgotten in one of them.
@@ -67,19 +94,25 @@ export function secondsUntil(at: Date): number {
   return Math.max(0, Math.floor((at.getTime() - Date.now()) / 1000))
 }
 
-export async function createSession(input: {
+/** Who is signing in, and with what. */
+export interface SignIn {
   userId: string
   credentialId?: string | undefined
   userAgent?: string | undefined
-  /** Makes this a delegated session, with its own, shorter lifetime and no idle end. */
-  delegate?: SessionDelegate | undefined
   /**
    * Test accounts only (`/auth/test-login`): start the sign-in as if the tap
    * and the last use were this long ago, so a check can reach the 7- and
    * 14-day ends without waiting for them.
    */
   backdate?: { tappedAgoSeconds: number; lastUsedAgoSeconds: number } | undefined
-}): Promise<{ id: string; token: string; expiresAt: Date }> {
+}
+
+export async function createSession(
+  input: SignIn & {
+    /** Makes this a delegated session, with its own, shorter lifetime and no idle end. */
+    delegate?: SessionDelegate | undefined
+  },
+): Promise<{ id: string; token: string; expiresAt: Date }> {
   const cfg = config()
   const token = randomBytes(32).toString('base64url')
   const now = Date.now()
@@ -114,6 +147,66 @@ export async function createSession(input: {
   return { id: row.id, token, expiresAt }
 }
 
+/**
+ * The same person signed in again in the browser that holds `token` (PEEKS-31):
+ * their sign-in carries on as if it had just started, a new 14 days included.
+ * The apps opened in it, a code on its way to one and a renewal in the air all
+ * hang on its id, so none of them notices.
+ *
+ * The token is new, so a copy of the old one gains nothing from this tap. The
+ * old one can still end the sign-in, for a browser that never got this answer.
+ *
+ * The passkey is the new tap's: what the sign-in may do with the key follows it
+ * (`sessionOpensKey`). Undefined when there is nothing to carry on: the token is
+ * somebody else's, a bot's, or ended, and an ended sign-in never comes back.
+ */
+export async function renewSignIn(
+  held: string,
+  input: SignIn,
+): Promise<{ id: string; token: string; expiresAt: Date } | undefined> {
+  // A test account asked for a sign-in of a certain age: that is a new one.
+  if (input.backdate) return undefined
+  const cfg = config()
+  const token = randomBytes(32).toString('base64url')
+  return withTransaction(async (client) => {
+    // Locked, so of two taps at once the second replaces the first one's token
+    // and a sign-out meanwhile wins.
+    const found = await client.query<{ id: string; token_hash: Buffer }>(
+      `select id, token_hash from sessions
+        where id = ${sessionIdSql('end')} and user_id = $2 and delegate_client_id is null
+          and ${liveSessionSql()}
+        for update`,
+      [hashToken(held), input.userId],
+    )
+    const session = found.rows[0]
+    if (!session) return undefined
+
+    await client.query(
+      'insert into replaced_session_tokens (token_hash, session_id) values ($1, $2)',
+      [session.token_hash, session.id],
+    )
+    const renewed = await client.query<{ expires_at: Date }>(
+      `update sessions
+          set token_hash = $2, credential_id = $3, user_agent = $4, authenticated_at = now(),
+              expires_at = now() + make_interval(secs => $5),
+              idle_expires_at = now() + make_interval(secs => $6)
+        where id = $1
+        returning expires_at`,
+      [
+        session.id,
+        hashToken(token),
+        input.credentialId ?? null,
+        input.userAgent ?? null,
+        cfg.SESSION_MAX_SECONDS,
+        cfg.SESSION_IDLE_SECONDS,
+      ],
+    )
+    const row = renewed.rows[0]
+    if (!row) throw new Error('the locked session is gone')
+    return { id: session.id, token, expiresAt: row.expires_at }
+  })
+}
+
 interface SessionRow {
   id: string
   user_id: string
@@ -141,11 +234,14 @@ function toSession(row: SessionRow): Session {
  * stays where it is. For a page's crash report (PROD-4), which says whose page
  * it was and must not keep an idle session alive.
  */
-export async function peekSession(token: string): Promise<Session | undefined> {
+export async function peekSession(
+  token: string,
+  to: 'use' | 'end' = 'use',
+): Promise<Session | undefined> {
   const row = await queryOne<SessionRow>(
-    `select id, user_id, delegate_client_id, delegate_tag, authenticated_at, credential_id
+    `select id, user_id, delegate_client_id, delegate_tag, ${TAP_SQL}, credential_id
        from sessions
-      where token_hash = $1
+      where id = ${sessionIdSql(to)}
         and ${liveSessionSql()}`,
     [hashToken(token)],
   )
@@ -161,9 +257,9 @@ export async function resolveSession(token: string): Promise<Session | undefined
   const row = await queryOne<SessionRow>(
     `update sessions
         set ${touchSessionSql('$2')}
-      where token_hash = $1
+      where id = ${sessionIdSql('use')}
         and ${liveSessionSql()}
-      returning id, user_id, delegate_client_id, delegate_tag, authenticated_at, credential_id`,
+      returning id, user_id, delegate_client_id, delegate_tag, ${TAP_SQL}, credential_id`,
     [hashToken(token), config().SESSION_IDLE_SECONDS],
   )
   return row ? toSession(row) : undefined
@@ -215,7 +311,8 @@ export async function findSessionById(
 
 export async function revokeSession(token: string): Promise<void> {
   await query(
-    'update sessions set revoked_at = now() where token_hash = $1 and revoked_at is null',
+    `update sessions set revoked_at = now()
+      where id = ${sessionIdSql('end')} and revoked_at is null`,
     [hashToken(token)],
   )
 }

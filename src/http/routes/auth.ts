@@ -42,7 +42,7 @@ import {
 import { isoBase64URL } from '@simplewebauthn/server/helpers'
 import type { Context } from 'hono'
 import { Hono } from 'hono'
-import { deleteCookie, getCookie, setCookie } from 'hono/cookie'
+import { deleteCookie, getCookie } from 'hono/cookie'
 import { z } from 'zod'
 import { config } from '../../config.js'
 import { listAudit } from '../../domain/audit-log.js'
@@ -86,12 +86,10 @@ import {
 import { admitMember } from '../../domain/relay-membership.js'
 import {
   SESSION_COOKIE,
-  createSession,
   markReauthenticated,
   resolveSession,
   revokeOtherSessions,
   revokeSession,
-  secondsUntil,
 } from '../../domain/sessions.js'
 import { createUserWithKey, findUserByEmail, findUserById } from '../../domain/users.js'
 import { badRequest, conflict, forbidden, notFound, unauthenticated } from '../../errors.js'
@@ -99,6 +97,7 @@ import type { AppEnv } from '../app.js'
 import { DEVICE_HALF_COOKIE, DEVICE_HALF_PATH } from '../middleware/device-half.js'
 import { requireRecentTap } from '../middleware/recent-tap.js'
 import { requireAnySession, requireSession } from '../middleware/session.js'
+import { startSignIn } from '../start-sign-in.js'
 
 /**
  * Why an invite was refused, in words the person holding the link can act on.
@@ -238,21 +237,6 @@ export function challengeFromClientData(clientDataJSON: string): string {
   const challenge = (parsed as { challenge?: unknown }).challenge
   if (typeof challenge !== 'string') throw badRequest('clientDataJSON carries no challenge')
   return challenge
-}
-
-/**
- * The session cookie, set once at the tap to last until the session's 14-day
- * end. It is never re-set to slide: renewals reach `/token` without it, so the
- * idle end lives on the session row instead (see `SESSION_IDLE_SECONDS`).
- */
-export function setSessionCookie(c: Context<AppEnv>, token: string, expiresAt: Date): void {
-  setCookie(c, SESSION_COOKIE, token, {
-    httpOnly: true,
-    sameSite: 'Lax',
-    secure: config().NODE_ENV === 'production',
-    path: '/',
-    maxAge: secondsUntil(expiresAt),
-  })
 }
 
 /**
@@ -495,27 +479,26 @@ export function authRoutes(): Hono<AppEnv> {
     })
 
     /*
-      Someone adding a passkey while signed in stays in that sign-in. A second
-      one would take over the cookie and leave the first live with nothing to end
-      it: the apps opened in it would outlast a sign-out (PEEKS-16). Making the
-      passkey proved it is them, so it counts as a tap (AUT-2).
+      Someone adding a passkey while signed in stays in that sign-in, as it is
+      (PEEKS-16). Making the passkey proved it is them, so it counts as a tap
+      (AUT-2).
 
       Not for an invite: its passkey may be one that never opens the key, and a
       sign-in from before it could still add one that does. That sign-in ends.
     */
     const cookie = getCookie(c, SESSION_COOKIE)
-    const here = cookie ? await resolveSession(cookie) : undefined
-    if (cookie && here && !here.delegate && here.userId === claimed.userId) {
-      if (!consumed && (await markReauthenticated(here.id))) {
+    const here = cookie && !consumed ? await resolveSession(cookie) : undefined
+    if (here && !here.delegate && here.userId === claimed.userId) {
+      if (await markReauthenticated(here.id)) {
         return c.json({ verified: true, pubkey, credential: credentialRowId })
       }
-      await revokeSession(cookie)
     }
 
-    const { token, expiresAt } = await createSession({
+    await startSignIn(c, {
       userId: claimed.userId,
       credentialId: credentialRowId,
       userAgent: c.req.header('user-agent'),
+      carryOn: false,
     })
 
     /*
@@ -535,7 +518,6 @@ export function authRoutes(): Hono<AppEnv> {
       requestId: c.get('requestId'),
     })
 
-    setSessionCookie(c, token, expiresAt)
     return c.json({ verified: true, pubkey, credential: credentialRowId })
   })
 
@@ -667,12 +649,13 @@ export function authRoutes(): Hono<AppEnv> {
     const passkeysRetired = await revokeAllCredentialsExcept(claimed.userId, credentialRowId)
     const consumed = await consumeRecoveryForUser(claimed.userId)
 
-    const [pubkey, { token, expiresAt }] = await Promise.all([
+    const [pubkey] = await Promise.all([
       getActivePubkey(claimed.userId),
-      createSession({
+      startSignIn(c, {
         userId: claimed.userId,
         credentialId: credentialRowId,
         userAgent: c.req.header('user-agent'),
+        carryOn: false,
       }),
     ])
 
@@ -698,7 +681,6 @@ export function authRoutes(): Hono<AppEnv> {
       requestId: c.get('requestId'),
     })
 
-    setSessionCookie(c, token, expiresAt)
     return c.json({ verified: true, pubkey, passkeysRetired })
   })
 
@@ -815,12 +797,13 @@ export function authRoutes(): Hono<AppEnv> {
     }
 
     await recordCredentialUse(stored.id, verification.authenticationInfo.newCounter)
-    const [pubkey, { id: sessionId, token, expiresAt }] = await Promise.all([
+    const [pubkey, { id: sessionId }] = await Promise.all([
       getActivePubkey(user.id),
-      createSession({
+      startSignIn(c, {
         userId: user.id,
         credentialId: stored.id,
         userAgent: c.req.header('user-agent'),
+        carryOn: true,
       }),
     ])
 
@@ -834,7 +817,6 @@ export function authRoutes(): Hono<AppEnv> {
       requestId: c.get('requestId'),
     })
 
-    setSessionCookie(c, token, expiresAt)
     const deviceKey = await deviceKeyAnswer(c, response, user.id, stored.id, sessionId)
     return c.json({ verified: true, pubkey, ...(deviceKey ? { deviceKey } : {}) })
   })

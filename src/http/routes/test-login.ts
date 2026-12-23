@@ -17,12 +17,12 @@ import { Hono } from 'hono'
 import { z } from 'zod'
 import { recordAudit } from '../../domain/audit.js'
 import { getActivePubkey } from '../../domain/keys.js'
-import { SESSION_COOKIE, createSession } from '../../domain/sessions.js'
+import { SESSION_COOKIE } from '../../domain/sessions.js'
 import { authenticateTestAccount } from '../../domain/test-accounts.js'
 import { badRequest, rateLimited, unauthenticated } from '../../errors.js'
 import type { AppEnv } from '../app.js'
 import { createRateLimiter } from '../rate-limit.js'
-import { setSessionCookie } from './auth.js'
+import { startSignIn } from '../start-sign-in.js'
 
 /** Sixty days: past both ends of a sign-in, with room for a check that wants to be well past them. */
 const MAX_BACKDATE_SECONDS = 60 * 60 * 24 * 60
@@ -94,7 +94,12 @@ export function testLoginRoutes(): Hono<AppEnv> {
 
     const [pubkey, session] = await Promise.all([
       getActivePubkey(result.userId),
-      createSession({ userId: result.userId, userAgent: c.req.header('user-agent'), backdate }),
+      startSignIn(c, {
+        userId: result.userId,
+        userAgent: c.req.header('user-agent'),
+        backdate,
+        carryOn: true,
+      }),
     ])
 
     await recordAudit({
@@ -107,7 +112,6 @@ export function testLoginRoutes(): Hono<AppEnv> {
       requestId: c.get('requestId'),
     })
 
-    setSessionCookie(c, session.token, session.expiresAt)
     return c.json({
       pubkey,
       session_token: session.token,

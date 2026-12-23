@@ -22,9 +22,16 @@ Two authentication modes:
   A person's session ends 7 days after its last use or 14 days after the
   passkey tap, whichever is first (`SESSION_IDLE_SECONDS`,
   `SESSION_MAX_SECONDS`). A use is a request with the cookie or a renewal at
-  `/token`. The cookie is set once, at the tap, to the 14-day end: a renewal
+  `/token`. The cookie is set at the sign-in, to the 14-day end: a renewal
   never carries it, so the idle end lives on the session row. A bot's
   delegated session keeps a fixed 24 hours and has no idle end.
+  A browser holds **one** session. The same person signing in again carries
+  theirs on for a new 14 days under a new cookie, and the apps opened in it keep
+  renewing. The old cookie answers for 10 more seconds, without the new passkey
+  tap, and after that can only end the sign-in. Any
+  other sign-in (another person's, or one through an invite or a recovery
+  link) ends the session it replaces, audited as `session.revoke` with
+  `detail.via: replaced`.
 * **Bearer JWT** — for apps on other origins. This is what `/sign` takes.
 
 ### Writes come from Estiva ID's own pages
