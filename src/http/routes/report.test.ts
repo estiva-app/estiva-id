@@ -3,6 +3,7 @@
  * sends, not off the report object, so a field that leaks anywhere on the way
  * fails here.
  */
+import { randomUUID } from 'node:crypto'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { resetConfigForTests } from '../../config.js'
 import { closePool, query } from '../../db/pool.js'
@@ -378,6 +379,48 @@ describe('POST /report', () => {
     expect(response.status).toBe(202)
     expect(await response.json()).toEqual({ sent: false, reason: 'not_collected' })
     expect(sentry).not.toHaveBeenCalled()
+  })
+
+  describe('a page that says it signs through Estiva ID', () => {
+    const signsHere = () => ({
+      ...crash,
+      how: 'error',
+      error: {
+        type: 'SigningThroughEstivaId',
+        message: 'signing through Estiva ID: key not on devices',
+        frames: [],
+      },
+    })
+    const botToken = async () =>
+      (
+        await issueToken({
+          pubkey: personPubkey,
+          clientId: 'estiva-peek',
+          delegate: { clientId: 'claude-agent', sessionId: randomUUID() },
+        })
+      ).token
+
+    it('files nothing when a bot signed in as its person sends it, and leaves the person’s own reports their room', async () => {
+      const bot = await botToken()
+      for (let i = 0; i < 31; i++) {
+        const response = await report(bot, signsHere())
+        expect(response.status).toBe(202)
+        expect(await response.json()).toMatchObject({ sent: false })
+      }
+      expect(sentry).not.toHaveBeenCalled()
+      expect((await report(personToken, crash)).status).toBe(202)
+      expect(sentry).toHaveBeenCalledTimes(1)
+    })
+
+    it('still files it from a person, whose key should have opened on the device', async () => {
+      await report(personToken, signsHere())
+      expect(sentEvent().exception.values[0].type).toBe('SigningThroughEstivaId')
+    })
+
+    it('still files a crash from a bot signed in as its person', async () => {
+      await report(await botToken(), crash)
+      expect(sentEvent().tags.account).toBe('agent')
+    })
   })
 
   it('refuses a body that is not a report', async () => {
