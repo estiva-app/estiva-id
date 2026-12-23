@@ -67,19 +67,25 @@ export function secondsUntil(at: Date): number {
   return Math.max(0, Math.floor((at.getTime() - Date.now()) / 1000))
 }
 
-export async function createSession(input: {
+/** Who is signing in, and with what. */
+export interface SignIn {
   userId: string
   credentialId?: string | undefined
   userAgent?: string | undefined
-  /** Makes this a delegated session, with its own, shorter lifetime and no idle end. */
-  delegate?: SessionDelegate | undefined
   /**
    * Test accounts only (`/auth/test-login`): start the sign-in as if the tap
    * and the last use were this long ago, so a check can reach the 7- and
    * 14-day ends without waiting for them.
    */
   backdate?: { tappedAgoSeconds: number; lastUsedAgoSeconds: number } | undefined
-}): Promise<{ id: string; token: string; expiresAt: Date }> {
+}
+
+export async function createSession(
+  input: SignIn & {
+    /** Makes this a delegated session, with its own, shorter lifetime and no idle end. */
+    delegate?: SessionDelegate | undefined
+  },
+): Promise<{ id: string; token: string; expiresAt: Date }> {
   const cfg = config()
   const token = randomBytes(32).toString('base64url')
   const now = Date.now()
@@ -112,6 +118,46 @@ export async function createSession(input: {
   )
   if (!row) throw new Error('session insert returned nothing')
   return { id: row.id, token, expiresAt }
+}
+
+/**
+ * The same person signed in again in the browser that holds `token` (PEEKS-31):
+ * their sign-in carries on as if it had just started, a new 14 days included.
+ * The apps opened in it, a code on its way to one and a renewal in the air all
+ * hang on its id, so none of them notices.
+ *
+ * It keeps its token. A new one could be lost with its answer, and the browser
+ * would be left with a cookie that no longer ends the sign-in.
+ *
+ * The passkey is the new tap's: what the sign-in may do with the key follows it
+ * (`sessionOpensKey`). Undefined when there is nothing to carry on: the token is
+ * somebody else's, a bot's, or ended, and an ended sign-in never comes back.
+ */
+export async function renewSignIn(
+  token: string,
+  input: SignIn,
+): Promise<{ id: string; token: string; expiresAt: Date } | undefined> {
+  // A test account asked for a sign-in of a certain age: that is a new one.
+  if (input.backdate) return undefined
+  const cfg = config()
+  const row = await queryOne<{ id: string; expires_at: Date }>(
+    `update sessions
+        set credential_id = $3, user_agent = $4, authenticated_at = now(),
+            expires_at = now() + make_interval(secs => $5),
+            idle_expires_at = now() + make_interval(secs => $6)
+      where token_hash = $1 and user_id = $2 and delegate_client_id is null
+        and ${liveSessionSql()}
+      returning id, expires_at`,
+    [
+      hashToken(token),
+      input.userId,
+      input.credentialId ?? null,
+      input.userAgent ?? null,
+      cfg.SESSION_MAX_SECONDS,
+      cfg.SESSION_IDLE_SECONDS,
+    ],
+  )
+  return row ? { id: row.id, token, expiresAt: row.expires_at } : undefined
 }
 
 interface SessionRow {
