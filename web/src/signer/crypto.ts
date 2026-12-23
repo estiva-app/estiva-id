@@ -1,10 +1,8 @@
 /**
- * The key test's stand-in signer (PEEKS-1): signs and decrypts with a
- * throwaway key, the way a signer on the person's device will, so the page can
- * time it. Browser-only code, never imported by the server; its NIP-44 and
- * event ids are checked against the server's own in `src/key-test-signer.test.ts`.
+ * How the signer on the person's device signs, encrypts and decrypts, given
+ * the open key. Browser-only code, never imported by the server; its NIP-44 and
+ * event ids are checked against the server's own in `src/signer-crypto.test.ts`.
  *
- * Throwaway on purpose: the key is made in the page and is nobody's.
  * why: https://github.com/estiva-app/estiva-docs/blob/main/decisions/a-persons-key-lives-only-on-their-devices-and-a-lost-key-is-replaced-not-restored.md
  */
 import { chacha20 } from '@noble/ciphers/chacha.js'
@@ -12,7 +10,7 @@ import { schnorr, secp256k1 } from '@noble/curves/secp256k1'
 import { expand as hkdfExpand, extract as hkdfExtract } from '@noble/hashes/hkdf'
 import { hmac } from '@noble/hashes/hmac'
 import { sha256 } from '@noble/hashes/sha256'
-import { bytesToHex, concatBytes, hexToBytes, randomBytes, utf8ToBytes } from '@noble/hashes/utils'
+import { bytesToHex, concatBytes, randomBytes, utf8ToBytes } from '@noble/hashes/utils'
 
 export interface EventTemplate {
   kind: number
@@ -27,11 +25,7 @@ export interface SignedEvent extends EventTemplate {
   sig: string
 }
 
-export function newSecretKey(): Uint8Array {
-  return schnorr.utils.randomPrivateKey()
-}
-
-export function publicKeyOf(secretKey: Uint8Array): string {
+function publicKeyOf(secretKey: Uint8Array): string {
   return bytesToHex(schnorr.getPublicKey(secretKey))
 }
 
@@ -116,5 +110,3 @@ export function nip44Decrypt(secretKey: Uint8Array, publicKeyHex: string, payloa
   if (length < 1 || padded.length !== 2 + paddedLength(length)) throw new Error('invalid padding')
   return new TextDecoder().decode(padded.subarray(2, 2 + length))
 }
-
-export { bytesToHex, hexToBytes }

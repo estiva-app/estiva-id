@@ -21,7 +21,6 @@ import { avatarRoutes } from './routes/avatar.js'
 import { deviceRoutes } from './routes/device.js'
 import { directoryRoutes } from './routes/directory.js'
 import { inviteRoutes } from './routes/invites.js'
-import { keyTestRoutes } from './routes/key-test.js'
 import { logoutRoutes } from './routes/logout.js'
 import { nip44Routes } from './routes/nip44.js'
 import { profileRoutes } from './routes/profile.js'
@@ -41,7 +40,7 @@ export interface AppEnv {
     session: Session
     /** Who a server error's report names, set by a route that has proven it (PROD-6). */
     reportAs: ServerErrorContext['as']
-    /** Set only by the key test's frame: the origins that may show it in a frame. */
+    /** Set only by the signer page: the origins that may show it in a frame. */
     frameAncestors: string[]
   }
 }
@@ -96,11 +95,10 @@ export function createApp(): Hono<AppEnv> {
     // reach this origin only by top-level navigation (SPEC §4.4), so nothing
     // legitimate frames it. Set after `next()` so error and static responses
     // carry it too; X-Frame-Options for browsers that ignore frame-ancestors.
-    // The exceptions are the signer page (deabcb2d) and the key test's signer
-    // frame (PEEKS-1), which the registered apps on this domain show inside
-    // theirs. The signer page draws one button in Safari (`?tap=1`, PEEKS-6):
-    // a click on it asks the person's own passkey, so only the registered apps
-    // may frame it.
+    // The one exception is the signer page (deabcb2d), which the registered
+    // apps on this domain show inside theirs. It draws one button in Safari
+    // (`?tap=1`, PEEKS-6): a click on it asks the person's own passkey, so only
+    // the registered apps may frame it.
     const ancestors = c.var.frameAncestors as string[] | undefined
     if (ancestors) {
       c.res.headers.set(
@@ -161,7 +159,6 @@ export function createApp(): Hono<AppEnv> {
   app.route('/', signRoutes())
   app.route('/', reportRoutes())
   app.route('/', timingRoutes())
-  app.route('/', keyTestRoutes())
   app.route('/', signerRoutes())
   app.route('/', nip44Routes())
   app.route('/', profileRoutes())

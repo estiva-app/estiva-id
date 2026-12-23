@@ -36,13 +36,12 @@ import {
 } from '../../domain/device-copies.js'
 import { getActivePubkey } from '../../domain/keys.js'
 import { deviceKeysFor } from '../../domain/locked-keys.js'
-import { loadSignerApps } from '../../domain/signer-apps.js'
+import { framingOrigins, loadSignerApps } from '../../domain/signer-apps.js'
 import { findUserById } from '../../domain/users.js'
 import { badRequest, forbidden, notFound, unauthenticated } from '../../errors.js'
 import type { AppEnv } from '../app.js'
 import { requireAnySession, requireSession } from '../middleware/session.js'
 import { readUiFile } from '../ui.js'
-import { framingOrigins } from './key-test.js'
 
 export function signerRoutes(): Hono<AppEnv> {
   const routes = new Hono<AppEnv>()
