@@ -27,6 +27,7 @@ import { config } from '../../config.js'
 import {
   ESTIVA_ID_WEB,
   accountKind,
+  expectedOfABot,
   rebuildReport,
   sendToSentry,
   sentryDsnFor,
@@ -180,6 +181,10 @@ export function reportRoutes(): Hono<AppEnv> {
     } catch {
       throw badRequest('Expected a JSON report')
     }
+
+    // Before the budget, which a bot shares with its person: every page it opens sends this (PEE-115).
+    if (sender.delegated && expectedOfABot(body))
+      return c.json({ sent: false, reason: 'expected' }, 202)
 
     // The person's budget first, so one person's loop does not spend the app's.
     // Before sign-in there is no person to count: the door has its own, small one.
