@@ -13,6 +13,7 @@ import { getCookie, setCookie } from 'hono/cookie'
 import { config } from '../../config.js'
 import type { AppEnv } from '../app.js'
 import { endSignIn } from '../end-sign-in.js'
+import { forgetKeyPage } from '../sign-out-pages.js'
 
 export const SIGN_OUT_NOTE = 'estiva_signed_out'
 const NOTE = /^(\d{1,16})(\.unheard)?$/
@@ -39,12 +40,28 @@ export function noteSignOut(c: Context<AppEnv>): void {
   })
 }
 
-/** A sign-out pressed with no network ends here, at the first request that can. */
+/** The tab itself opening a page, not a script, a frame or a picture. */
+function opensPage(c: Context<AppEnv>): boolean {
+  if (c.req.method !== 'GET') return false
+  const loadedAs = c.req.header('sec-fetch-dest')
+  return loadedAs ? loadedAs === 'document' : Boolean(c.req.header('accept')?.includes('text/html'))
+}
+
+/**
+ * A sign-out pressed with no network ends the sign-in here, at the first request. It counts as heard only at the first
+ * page, because only a page can wipe the key opened on this browser; and nobody signs in again without one.
+ */
 export const finishSignOut: MiddlewareHandler<AppEnv> = async (c, next) => {
   // `/logout` is that sign-out arriving as it should, and answers for itself.
   if (c.req.path !== '/logout' && NOTE.exec(getCookie(c, SIGN_OUT_NOTE) ?? '')?.[2]) {
-    await endSignIn(c)
-    noteSignOut(c)
+    const session = await endSignIn(c)
+    if (opensPage(c)) {
+      noteSignOut(c)
+      if (!session?.delegate) {
+        c.header('Cache-Control', 'no-store')
+        return c.html(forgetKeyPage())
+      }
+    }
   }
   await next()
 }

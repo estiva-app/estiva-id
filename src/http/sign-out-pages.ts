@@ -67,6 +67,22 @@ function page(script: string, noScript = ''): string {
 </body></html>`
 }
 
+/** Empties the store the opened key is in, and tells its signers. Safari ignores `Clear-Site-Data`. */
+const FORGET_KEY = `new Promise(function(done){
+  setTimeout(done,${ASK_MS});
+  localStorage.removeItem(${literal(DEVICE_KEY_NOTE)});
+  var open=indexedDB.open(${literal(DEVICE_KEY_DB)},1);
+  open.onupgradeneeded=function(){open.result.createObjectStore(${literal(DEVICE_KEY_STORE)})};
+  open.onerror=done;
+  open.onsuccess=function(){
+    var all=open.result.transaction(${literal(DEVICE_KEY_STORE)},'readwrite');
+    all.objectStore(${literal(DEVICE_KEY_STORE)}).clear();
+    all.oncomplete=all.onabort=function(){open.result.close();done()};
+  };
+}).catch(function(){}).then(function(){
+  try{var c=new BroadcastChannel(${literal(DEVICE_KEY_CHANNEL)});c.postMessage('changed');c.close()}catch(e){}
+})`
+
 export interface SignOutPass {
   /** The apps' signed-out pages, from `loadPagesToClear`. */
   pages: string[]
@@ -81,22 +97,7 @@ export interface SignOutPass {
 
 /** The first page: asks every app at once for its signed-out page, then goes to the first that has one. */
 export function signOutPage({ pages, end, forgetKey }: SignOutPass): string {
-  const forget = forgetKey
-    ? `new Promise(function(done){
-  setTimeout(done,${ASK_MS});
-  localStorage.removeItem(${literal(DEVICE_KEY_NOTE)});
-  var open=indexedDB.open(${literal(DEVICE_KEY_DB)},1);
-  open.onupgradeneeded=function(){open.result.createObjectStore(${literal(DEVICE_KEY_STORE)})};
-  open.onerror=done;
-  open.onsuccess=function(){
-    var all=open.result.transaction(${literal(DEVICE_KEY_STORE)},'readwrite');
-    all.objectStore(${literal(DEVICE_KEY_STORE)}).clear();
-    all.oncomplete=all.onabort=function(){open.result.close();done()};
-  };
-}).catch(function(){}).then(function(){
-  try{var c=new BroadcastChannel(${literal(DEVICE_KEY_CHANNEL)});c.postMessage('changed');c.close()}catch(e){}
-})`
-    : 'Promise.resolve()'
+  const forget = forgetKey ? FORGET_KEY : 'Promise.resolve()'
   return page(
     `${GO}
 var END=${literal(end)},until=Date.now()+${TOTAL_MS};
@@ -120,4 +121,16 @@ Promise.all(${literal(pages)}.map(asked)).then(function(found){return forgotten.
 /** Where every app sends the tab back to. Opened any other way, it goes to Estiva ID's own page. */
 export function signOutNextPage(): string {
   return page(`${GO}try{go()}catch(e){location.replace('/')}`)
+}
+
+/**
+ * Stands in once for a page opened after a sign-out that could not reach us: wipes the key opened on this browser, then
+ * loads the page that was asked for. By reloading, so no address is written into it.
+ */
+export function forgetKeyPage(): string {
+  return page(
+    `setTimeout(function(){location.reload()},${TOTAL_MS});
+${FORGET_KEY}.then(function(){location.reload()});`,
+    '<noscript><meta http-equiv="refresh" content="0"></noscript>',
+  )
 }

@@ -474,7 +474,8 @@ answer sets `estiva_signed_out`, a cookie on the domain Estiva ID shares with it
 apps that holds a number new at every sign-out, and an app that last cleared for
 another number clears before it draws. An app writes the cookie itself as it signs
 somebody out, ending in `.unheard`, so a sign-out pressed with no network counts
-too: the first request that brings that ending here ends the sign-in. The
+too: a request that brings that ending here ends the sign-in, and the first page
+opened with it first wipes the key opened on this browser. The
 whole pass is cut off after 3 s: no app is started that could not finish in it. A page
 that is shown and never sends the tab back is the app's own fault, which its
 fallback refresh bounds (LEAFO-12, SPEC §4.4).

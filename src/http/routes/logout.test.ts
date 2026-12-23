@@ -291,8 +291,29 @@ describe('the apps a sign-out could not reach (LEAFO-12)', () => {
     })
     expect(response.status).toBe(401)
     expect(await resolveSession(sessionToken)).toBeUndefined()
+    // Not heard yet: no page has wiped the key on this browser.
+    expect(noteSet(response)).toBeUndefined()
+  })
+
+  it('wipes the key at the first page opened after it, then opens that page', async () => {
+    const headers = {
+      cookie: `${cookie}; estiva_signed_out=1700.unheard`,
+      'sec-fetch-dest': 'document',
+    }
+    const response = await app.request('/authorize?client_id=x', { headers })
+    expect(response.status).toBe(200)
+    const html = await response.text()
+    expect(html).toContain('indexedDB.open("estiva-device-key",1)')
+    expect(html).toContain('location.reload()')
+    expect(html).not.toContain('client_id=x')
+    expect(await resolveSession(sessionToken)).toBeUndefined()
     // The same number, so an app that has cleared for it does not clear again.
     expect(noteSet(response)).toMatch(/^estiva_signed_out=1700; /)
+
+    const again = await app.request('/logout/next', {
+      headers: { ...headers, cookie: 'estiva_signed_out=1700' },
+    })
+    expect(await again.text()).not.toContain('indexedDB')
   })
 
   it('leaves somebody who signed in since signed in', async () => {
