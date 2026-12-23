@@ -40,7 +40,6 @@ const API_PREFIXES = [
   '/token',
   '/sign',
   '/report',
-  '/key-test/',
   '/signer',
   '/healthz',
   '/readyz',
@@ -63,13 +62,11 @@ export default defineConfig({
     // the server.
     outDir: '../dist-web',
     emptyOutDir: true,
-    // The key test's signer frame (PEEKS-1) is a page of its own, served at
-    // `/key-test/frame` by the server.
     rollupOptions: {
       input: {
         index: fileURLToPath(new URL('./web/index.html', import.meta.url)),
-        frame: fileURLToPath(new URL('./web/key-test-frame.html', import.meta.url)),
-        // The signer on the person's device (deabcb2d), served at `/signer`.
+        // The signer on the person's device (deabcb2d) is a page of its own,
+        // served at `/signer` by the server.
         signer: fileURLToPath(new URL('./web/signer.html', import.meta.url)),
       },
     },

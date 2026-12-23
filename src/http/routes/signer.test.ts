@@ -9,6 +9,7 @@ import { Hono } from 'hono'
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { closePool, query } from '../../db/pool.js'
 import { SESSION_COOKIE, createSession, revokeSession } from '../../domain/sessions.js'
+import { framingOrigins } from '../../domain/signer-apps.js'
 import { createUserWithKey } from '../../domain/users.js'
 import { prepareDatabase, truncateAll } from '../../test/db.js'
 import { createApp } from '../app.js'
@@ -122,6 +123,19 @@ describe('the signer page reads who is signed in and what each app may sign', ()
 })
 
 describe('the signer page', () => {
+  it('is for the active apps on this domain, and no loopback address, lookalike host or disabled app', async () => {
+    expect(await framingOrigins()).toEqual(['http://localhost:5173', 'http://localhost:5174'])
+
+    await query('update app_credentials set redirect_uris = $1 where client_id = $2', [
+      ['https://evillocalhost/callback', 'http://localhost:5173/auth/callback'],
+      'estiva-peek',
+    ])
+    await query("update app_credentials set status = 'disabled' where client_id = $1", [
+      'estiva-ship',
+    ])
+    expect(await framingOrigins()).toEqual(['http://localhost:5173'])
+  })
+
   it.runIf(uiIsBuilt())('may be framed by the registered apps on this domain only', async () => {
     const response = await app.request('/signer', { headers: { accept: 'text/html' } })
     expect(response.status).toBe(200)

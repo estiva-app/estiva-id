@@ -28,7 +28,7 @@
  */
 import { evaluateEncryptionPolicy, evaluateSignPolicy } from '../../../src/domain/policy'
 import type { SignerApp } from '../../../src/domain/signer-apps'
-import { type EventTemplate, nip44Decrypt, nip44Encrypt, signEvent } from '../keyTest/signer'
+import { type EventTemplate, nip44Decrypt, nip44Encrypt, signEvent } from './crypto'
 
 export interface Limits {
   pubkey: string

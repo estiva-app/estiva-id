@@ -53,7 +53,7 @@ export function mountUi(app: Hono<AppEnv>): void {
   })
 }
 
-/** One built page beside the shell, such as the key test's frame; undefined when there is no build. */
+/** One built page beside the shell, such as the signer's; undefined when there is no build. */
 export async function readUiFile(name: string): Promise<string | undefined> {
   try {
     return await readFile(join(UI_ROOT, name), 'utf8')

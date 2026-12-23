@@ -53,6 +53,24 @@ export function appOrigin(uri: string, domain: string): string | undefined {
   return undefined
 }
 
+/**
+ * Who may show the signer page inside theirs: the active apps' addresses. Read
+ * from the redirect allowlist, the one place that says which apps exist, so a
+ * loopback address a command-line sign-in registered never qualifies.
+ */
+export async function framingOrigins(): Promise<string[]> {
+  const domain = config().RP_ID
+  const result = await query<{ uri: string }>(
+    `select distinct uri from app_credentials, unnest(redirect_uris) as uri where status = 'active'`,
+  )
+  const origins = new Set<string>()
+  for (const { uri } of result.rows) {
+    const origin = appOrigin(uri, domain)
+    if (origin) origins.add(origin)
+  }
+  return [...origins].sort()
+}
+
 /** Pure: the rows a deployment registered, turned into one app per address. */
 export function signerAppsFrom(rows: CredentialRow[], domain: string): SignerApps {
   const byOrigin = new Map<string, CredentialRow[]>()
