@@ -15,11 +15,11 @@ import {
 } from '@simplewebauthn/browser'
 
 /**
- * Makes a passkey that can lock the person's key (PEEKS-17). Some places, such
- * as a security key, only make one that can when told now: made without it, the
- * passkey signs in and never opens the apps. This asks only that it be able to
- * lock, never for the lock itself, which Windows Hello refuses. Not for a
- * recovery link's passkey, which may not open the key.
+ * Asks for a passkey that can lock the person's key (PEEKS-17). Some places,
+ * such as a security key, only make one that can when told now: made without
+ * it, the passkey signs in and never opens the apps. This asks only that it be
+ * able to lock, never for the lock itself, which Windows Hello refuses. Not for
+ * a recovery link's passkey, which may not open the key.
  */
 export const createKeyPasskey = (options: PublicKeyCredentialCreationOptionsJSON) => {
   const extensions = { ...options.extensions, prf: {} }
