@@ -45,12 +45,20 @@ function setup(first: LimitsAnswer, open: OpenKey | 'no-answer' | undefined) {
   let answerNext = first
   let key = open
   let clock = 1_000_000
+  let checks = 0
+  let duringCheck: (() => void) | undefined
   const posts: { reply: Reply | SignedOutNotice; origin: string }[] = []
   const wipe = vi.fn(async () => {
     key = undefined
   })
   const deps: FrameDeps = {
-    fetchLimits: async () => answerNext,
+    fetchLimits: async () => {
+      checks++
+      const happens = duringCheck
+      duringCheck = undefined
+      happens?.()
+      return answerNext
+    },
     openKey: async () => key,
     wipe,
     unlockUrl: (app) => `https://id.estiva.app/unlock?app=${app}`,
@@ -59,6 +67,10 @@ function setup(first: LimitsAnswer, open: OpenKey | 'no-answer' | undefined) {
   }
   return {
     frame: new SignerFrame(deps),
+    checks: () => checks,
+    duringNextCheck: (happens: () => void) => {
+      duringCheck = happens
+    },
     posts,
     wipe,
     next: (a: LimitsAnswer) => {
@@ -87,6 +99,77 @@ describe('checking the sign-in', () => {
     expect(t.wipe).toHaveBeenCalled()
     await t.frame.handle(signRequest(), PEEK)
     expect(t.posts).toEqual([{ reply: { id: 'r1', error: 'not_signed_in' }, origin: PEEK }])
+  })
+
+  it('says signed out, and asks for no tap, when a sign-out took the key before this page heard of it', async () => {
+    const t = setup(signIn, { pubkey, secretKey })
+    await t.frame.check()
+    t.open(undefined)
+    t.next({ kind: 'signed-out' })
+    await t.frame.handle(signRequest(), PEEK)
+    expect(t.posts.map(({ reply }) => reply)).toContainEqual({ id: 'r1', error: 'not_signed_in' })
+    expect(JSON.stringify(t.posts)).not.toContain('/unlock')
+  })
+
+  it('signs, and asks for no tap, when the key opens in another tab during that check', async () => {
+    const t = setup(signIn, undefined)
+    await t.frame.check()
+    t.duringNextCheck(() => t.open({ pubkey, secretKey }))
+    await t.frame.handle(signRequest(), PEEK)
+    expect(t.posts).toHaveLength(1)
+    expect(t.posts[0]?.reply).toHaveProperty('result', expect.stringContaining(pubkey))
+    expect(JSON.stringify(t.posts)).not.toContain('/unlock')
+  })
+
+  it('answers requests that keep coming, with one check between them, when the key is locked', async () => {
+    const t = setup(signIn, undefined)
+    await t.frame.check()
+    let more = 0
+    const asked: Promise<void>[] = []
+    // Each check is met by one more request, as an app that opens with many reads sends them.
+    const another = () => {
+      if (++more > 20) return
+      asked.push(t.frame.handle(signRequest(`more-${more}`), PEEK))
+      t.duringNextCheck(another)
+    }
+    t.duringNextCheck(another)
+    await t.frame.handle(signRequest('first'), PEEK)
+    await Promise.all(asked)
+    expect(t.checks()).toBe(2)
+    expect(t.posts.map(({ reply }) => (reply as Reply).id).sort()).toEqual(['first', 'more-1'])
+  })
+
+  it('signs by the rules the check just brought, not by those from before it', async () => {
+    const t = setup(signIn, undefined)
+    await t.frame.check()
+    t.next({ kind: 'signed-in', limits: { ...limits, apps: [{ ...peek, allowedKinds: [7] }] } })
+    t.duringNextCheck(() => t.open({ pubkey, secretKey }))
+    await t.frame.handle(signRequest(), PEEK)
+    expect(t.posts).toHaveLength(1)
+    expect(t.posts[0]?.reply).toHaveProperty('error')
+    expect(t.posts[0]?.reply).not.toHaveProperty('result')
+  })
+
+  it('asks the server nothing more while the app already waits for a tap', async () => {
+    const t = setup(signIn, undefined)
+    await t.frame.check()
+    await t.frame.handle(signRequest('r1'), PEEK)
+    const before = t.checks()
+    await t.frame.handle(signRequest('r2'), PEEK)
+    expect(t.checks()).toBe(before)
+    expect(t.posts.map(({ reply }) => (reply as Reply).id)).toEqual(['r1', 'r2'])
+  })
+
+  it('still asks for the tap, once, when the key is gone and the person is signed in, or Estiva ID cannot be reached', async () => {
+    for (const found of [signIn, { kind: 'unknown' } as const]) {
+      const t = setup(signIn, { pubkey, secretKey })
+      await t.frame.check()
+      t.open(undefined)
+      t.next(found)
+      await t.frame.handle(signRequest(), PEEK)
+      expect(t.posts).toHaveLength(1)
+      expect(JSON.stringify(t.posts)).toContain('/unlock')
+    }
   })
 
   it('keeps the key when Estiva ID cannot be reached, offline or failing', async () => {

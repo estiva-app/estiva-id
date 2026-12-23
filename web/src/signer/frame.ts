@@ -140,6 +140,16 @@ export class SignerFrame {
 
   private again = false
 
+  private keyGone: Promise<void> | undefined
+
+  /** One check for every request that finds no key meanwhile: each asking for its own would put off all their answers. */
+  private checkKeyGone(): Promise<void> {
+    this.keyGone ??= this.check().finally(() => {
+      this.keyGone = undefined
+    })
+    return this.keyGone
+  }
+
   private async runCheck(): Promise<void> {
     let found: LimitsAnswer
     try {
@@ -249,9 +259,15 @@ export class SignerFrame {
 
   /**
    * Answer a request, or hold it. `before` is a held request being retried: it
-   * is never challenged twice, and never answered as another person.
+   * is never challenged twice, and never answered as another person. `checked`:
+   * the sign-in was just checked because no key was open.
    */
-  private async attempt(request: Request, origin: string, before?: Held): Promise<void> {
+  private async attempt(
+    request: Request,
+    origin: string,
+    before?: Held,
+    checked = false,
+  ): Promise<void> {
     const heldFor = before?.pubkey
     if (heldFor === undefined && this.stale()) await this.check()
     if (heldFor === undefined) await this.settling?.catch(() => undefined)
@@ -288,6 +304,16 @@ export class SignerFrame {
       storeSilent: () => this.storeSilent,
       unlockUrl: (a) => this.deps.unlockUrl(a.name.replace(/^Estiva /, '')),
     })
+    /**
+     * A sign-out takes the key a moment before this page hears of it. Asked for a tap then, the app would go to our
+     * unlock page instead of its own sign-in screen (LEAFO-12). So a key found gone is checked against the sign-in
+     * first, and the request starts over with what that found: the key may have opened meanwhile, or the limits
+     * changed. Not when the app already waits for a tap, and never for a held request: a check is what retries it.
+     */
+    if (waiting && reply && !before && !checked && !this.held.some((held) => held.told)) {
+      await this.checkKeyGone()
+      return this.attempt(request, origin, undefined, true)
+    }
     // Reading the key can take seconds: a sign-out or another person's sign-in learnt meanwhile ends this request too.
     const now = this.signIn as SignIn
     if (now.state !== 'signed-in' || now.limits.pubkey !== limits.pubkey) {
