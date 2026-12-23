@@ -43,7 +43,7 @@
     "@simplewebauthn/browser": "^13.3.0",
     "@simplewebauthn/server": "^13.1.1",
     "@tabler/icons-react": "^3.46.0",
-    "hono": "^4.13.23",
+    "hono": "^4.13.26",
     "jose": "^6.0.8",
     "pg": "^8.13.3",
     "pino": "^9.6.0",
