@@ -241,6 +241,8 @@ describe('a sign-out that did not start in an app (LEAFO-12)', () => {
     ['an address that only begins like an app’s', { referer: 'https://ship.test.attacker.test/' }],
     ['another registered app’s page', { referer: 'https://peek.test/' }],
     ['a picture in an app’s own page', { 'sec-fetch-dest': 'image' }],
+    ['a frame in an app’s own page', { 'sec-fetch-dest': 'iframe' }],
+    ['a script’s own request in an app’s page', { 'sec-fetch-dest': 'empty' }],
   ])('asks first, and signs nobody out: %s', async (_, headers) => {
     const response = await logout(logoutUrl(), cookie, headers)
     expect(response.status).toBe(302)
@@ -314,6 +316,14 @@ describe('the apps a sign-out could not reach (LEAFO-12)', () => {
       headers: { ...headers, cookie: 'estiva_signed_out=1700' },
     })
     expect(await again.text()).not.toContain('indexedDB')
+  })
+
+  it('wipes the key also when the sign-in had already run out', async () => {
+    const response = await app.request('/authorize?client_id=x', {
+      headers: { cookie: 'estiva_signed_out=1700.unheard', 'sec-fetch-dest': 'document' },
+    })
+    expect(await response.text()).toContain('indexedDB.open("estiva-device-key",1)')
+    expect(noteSet(response)).toMatch(/^estiva_signed_out=1700; /)
   })
 
   it('leaves somebody who signed in since signed in', async () => {
