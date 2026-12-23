@@ -127,7 +127,7 @@ describe('the signer page', () => {
     expect(await framingOrigins()).toEqual(['http://localhost:5173', 'http://localhost:5174'])
 
     await query('update app_credentials set redirect_uris = $1 where client_id = $2', [
-      ['http://localhost:5173/auth/callback', 'https://evillocalhost/callback'],
+      ['https://evillocalhost/callback', 'http://localhost:5173/auth/callback'],
       'estiva-peek',
     ])
     await query("update app_credentials set status = 'disabled' where client_id = $1", [

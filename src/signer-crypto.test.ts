@@ -38,6 +38,15 @@ describe('what the signer on the device signs and seals', () => {
     expect(server.decrypt(fromSigner, conversation)).toBe(text)
   })
 
+  it('keeps every accent and emoji: what it seals opens whole, here and on the server', () => {
+    const me = generateKeypair()
+    // 25 characters, 38 bytes: a length counted in characters would not open.
+    const text = 'Příliš žluťoučký kůň ✓ 🔑'
+    const sealed = nip44Encrypt(me.secretKey, me.publicKeyHex, text)
+    expect(nip44Decrypt(me.secretKey, me.publicKeyHex, sealed)).toBe(text)
+    expect(server.decrypt(sealed, server.conversationKey(me.secretKey, me.publicKeyHex))).toBe(text)
+  })
+
   it('refuses a sealed message that was tampered with', () => {
     const me = generateKeypair()
     const sealed = nip44Encrypt(me.secretKey, me.publicKeyHex, 'hello')
