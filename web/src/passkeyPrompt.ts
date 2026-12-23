@@ -9,6 +9,22 @@
  * unlock page shows the card for a passkey that can't lock. Someone who did
  * cancel has one more prompt to dismiss.
  */
+import {
+  type PublicKeyCredentialCreationOptionsJSON,
+  startRegistration,
+} from '@simplewebauthn/browser'
+
+/**
+ * Asks for a passkey that can lock the person's key (PEEKS-17). Some places,
+ * such as a security key, only make one that can when told now: made without
+ * it, the passkey signs in and never opens the apps. This asks only that it be
+ * able to lock, never for the lock itself, which Windows Hello refuses. Not for
+ * a recovery link's passkey, which may not open the key.
+ */
+export const createKeyPasskey = (options: PublicKeyCredentialCreationOptionsJSON) => {
+  const extensions = { ...options.extensions, prf: {} }
+  return startRegistration({ optionsJSON: { ...options, extensions } })
+}
 
 /** The prompt closed with no answer: cancelled, timed out, or Windows Hello asked for its lock. */
 export const promptClosed = (error: unknown): boolean =>

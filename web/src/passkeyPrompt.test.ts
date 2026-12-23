@@ -1,7 +1,7 @@
 /** PEEKS-16: Windows Hello fails a prompt that asks for its lock, so a Windows sign-in asks again without it. */
 import { WebAuthnError } from '@simplewebauthn/browser'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { signInAsker } from './passkeyPrompt'
+import { createKeyPasskey, signInAsker } from './passkeyPrompt'
 
 const WINDOWS = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/161.0.0.0 Safari/537.36'
 const MAC = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Chrome/161.0.0.0 Safari/537.36'
@@ -75,5 +75,26 @@ describe('signing in when the passkey prompt closes', () => {
     const { tap, askedForLock } = prompts('closes', 'answers')
     await expect(signInAsker()(tap, false)).rejects.toMatchObject({ name: 'NotAllowedError' })
     expect(askedForLock).toEqual([false])
+  })
+})
+
+describe('making a passkey', () => {
+  const options = {
+    challenge: 'AAAA',
+    rp: { id: 'estiva.app', name: 'Estiva ID' },
+    user: { id: 'AAAA', name: 'qa', displayName: 'QA' },
+    pubKeyCredParams: [{ type: 'public-key' as const, alg: -7 }],
+    extensions: { credProps: true },
+  }
+
+  it('asks the browser for one that can lock the key, and never for the lock itself', async () => {
+    const create = vi.fn(async (_request: CredentialCreationOptions) => {
+      throw new DOMException('closed', 'NotAllowedError')
+    })
+    vi.stubGlobal('PublicKeyCredential', class {})
+    vi.stubGlobal('navigator', { userAgent: WINDOWS, credentials: { create } })
+    await expect(createKeyPasskey(options)).rejects.toMatchObject({ name: 'NotAllowedError' })
+    // `prf: {}` exactly: with `eval`, Windows Hello could refuse to save at all.
+    expect(create.mock.calls[0]?.[0].publicKey?.extensions).toEqual({ credProps: true, prf: {} })
   })
 })

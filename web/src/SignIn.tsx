@@ -36,7 +36,7 @@ import {
 } from './api'
 import { asksForLock } from './deviceKey'
 import { ErrorNotice } from './errorReports'
-import { signInAsker } from './passkeyPrompt'
+import { createKeyPasskey, signInAsker } from './passkeyPrompt'
 
 interface Props {
   /** Called once a session exists. */
@@ -173,7 +173,7 @@ export function SignIn({ onSignedIn }: Props) {
     setError(null)
     try {
       const options = await registerOptions(token)
-      const attestation = await startRegistration({ optionsJSON: options })
+      const attestation = await createKeyPasskey(options)
       await verifyCredential(attestation)
       onSignedIn()
     } catch (caught) {

@@ -6,7 +6,6 @@
  * any session it already minted stays valid until it expires — so signing out
  * other devices is offered right next to it rather than buried elsewhere.
  */
-import { startRegistration } from '@simplewebauthn/browser'
 import { useState } from 'react'
 import {
   ApiError,
@@ -19,6 +18,7 @@ import {
   verifyCredential,
 } from './api'
 import { ErrorNotice } from './errorReports'
+import { createKeyPasskey } from './passkeyPrompt'
 
 interface Props {
   credentials: Credential[]
@@ -61,7 +61,7 @@ export function PasskeysCard({ credentials, onChange, initialNotice = null }: Pr
     try {
       const options = await enrolCredentialOptions().finally(stopListening)
       if (confirmed) setNotice({ tone: 'warn', text: 'Confirmed. Now create the new passkey.' })
-      const attestation = await startRegistration({ optionsJSON: options })
+      const attestation = await createKeyPasskey(options)
       await verifyCredential(attestation)
       onChange(await listCredentials())
       setNotice({ tone: 'ok', text: 'Device enrolled. You can now sign in with it.' })
