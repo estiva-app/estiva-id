@@ -192,9 +192,10 @@ export function App() {
       type="button"
       className="link"
       onClick={async () => {
-        await wipeKey()
-        // The same way out as an app's: it ends the session, goes through every app so each clears what it keeps, and
-        // comes back here to sign in (LEAFO-12).
+        // The same way out as an app's: it ends the session, wipes the key, goes through every app so each clears what it
+        // keeps, and comes back here to sign in (LEAFO-12). The key goes after the session: a tab that found it gone
+        // before would be told the person is still signed in, and ask for a tap. Offline, only this wipe can happen.
+        if (!navigator.onLine) await wipeKey()
         const form = Object.assign(document.createElement('form'), {
           method: 'post',
           action: '/logout',
