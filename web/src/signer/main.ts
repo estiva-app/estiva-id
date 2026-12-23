@@ -22,8 +22,9 @@ import type { Limits, Request } from './signer'
 async function fetchLimits(): Promise<LimitsAnswer> {
   // Before asking: a sign-in may write a new half while the answer is on its way.
   const half = keptHalf()
+  const askedAt = Date.now()
   const response = await fetch('/signer/limits', { credentials: 'same-origin' })
-  if (response.status === 401) return { kind: 'signed-out', half }
+  if (response.status === 401) return { kind: 'signed-out', half, askedAt }
   if (!response.ok) return { kind: 'unknown' }
   return { kind: 'signed-in', limits: (await response.json()) as Limits }
 }

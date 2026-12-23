@@ -15,6 +15,7 @@ import {
   type LimitsAnswer,
   READ_AGAIN_MS,
   RECHECK_SIGNED_OUT_MS,
+  type SignedInNotice,
   type SignedOutNotice,
   SignerFrame,
 } from './frame'
@@ -47,7 +48,7 @@ function setup(first: LimitsAnswer, open: OpenKey | 'no-answer' | undefined) {
   let clock = 1_000_000
   let checks = 0
   let duringCheck: (() => void) | undefined
-  const posts: { reply: Reply | SignedOutNotice; origin: string }[] = []
+  const posts: { reply: Reply | SignedOutNotice | SignedInNotice; origin: string }[] = []
   const wipe = vi.fn(async () => {
     key = undefined
   })
@@ -195,7 +196,7 @@ describe('checking the sign-in', () => {
       pubkey: bytesToHex(schnorr.getPublicKey(other)),
       secretKey: other,
     }
-    const posts: (Reply | SignedOutNotice)[] = []
+    const posts: (Reply | SignedOutNotice | SignedInNotice)[] = []
     let dropped = () => {}
     let dropping: Promise<void> = Promise.resolve()
     const reached = new Promise<void>((started) => {
@@ -264,6 +265,7 @@ describe('checking the sign-in', () => {
     await t.frame.handle(signRequest('later'), PEEK)
     expect(t.posts.map((p) => p.reply)).toEqual([
       { id: 'at once', error: 'not_signed_in' },
+      { result: 'signed_in' },
       expect.objectContaining({ id: 'later', result: expect.any(String) }),
     ])
   })
@@ -326,9 +328,98 @@ describe('telling the app the sign-in ended, unasked (8f51dd07)', () => {
   })
 })
 
+describe('telling an app on its sign-in screen that somebody signed in, unasked (PEEKS-32)', () => {
+  const connect = { id: 'c', method: 'connect' }
+  const who = { id: 'who', method: 'get_public_key' }
+  const other = schnorr.utils.randomPrivateKey()
+  const otherPubkey = bytesToHex(schnorr.getPublicKey(other))
+  const otherSignIn: LimitsAnswer = {
+    kind: 'signed-in',
+    limits: { ...limits, pubkey: otherPubkey },
+  }
+  const news = (t: ReturnType<typeof setup>) => t.posts.filter((p) => !('id' in p.reply))
+  const TOLD = { reply: { result: 'signed_in' }, origin: PEEK }
+
+  /** The app shows its sign-in screen: nobody is signed in, and it said which app it is. */
+  async function onSignInScreen() {
+    const t = setup({ kind: 'signed-out' }, undefined)
+    await t.frame.handle(connect, PEEK)
+    return t
+  }
+
+  it('tells it once, with no id and naming nobody, however many checks follow', async () => {
+    const t = await onSignInScreen()
+    t.next(signIn)
+    t.open({ pubkey, secretKey })
+    await t.frame.check()
+    await t.frame.check()
+    expect(news(t)).toEqual([TOLD])
+  })
+
+  it('waits until the key is open, so a tab nobody looks at is not sent to the Continue card', async () => {
+    const t = await onSignInScreen()
+    t.next(signIn)
+    await t.frame.check()
+    expect(news(t)).toEqual([])
+    t.open({ pubkey, secretKey })
+    await t.frame.check()
+    expect(news(t)).toEqual([TOLD])
+  })
+
+  it('tells it at once when the person’s key does not open on devices', async () => {
+    const t = await onSignInScreen()
+    t.next({ kind: 'signed-in', limits: { ...limits, deviceKeys: false } })
+    await t.frame.check()
+    expect(news(t)).toEqual([TOLD])
+  })
+
+  it('says nothing to an address that is not a registered app, though it asked', async () => {
+    const t = setup({ kind: 'signed-out' }, undefined)
+    await t.frame.handle(connect, 'https://evil.estiva.app')
+    t.next(signIn)
+    t.open({ pubkey, secretKey })
+    await t.frame.check()
+    expect(news(t)).toEqual([])
+  })
+
+  it('says nothing when the person was signed in all along, offline moments included', async () => {
+    const t = setup(signIn, { pubkey, secretKey })
+    await t.frame.handle(connect, PEEK)
+    t.next({ kind: 'unknown' })
+    await t.frame.check()
+    t.next(signIn)
+    await t.frame.check()
+    expect(news(t)).toEqual([])
+  })
+
+  it('tells a page that answered as one person of that person only', async () => {
+    const t = setup(signIn, { pubkey, secretKey })
+    await t.frame.handle(who, PEEK)
+    t.next({ kind: 'signed-out' })
+    await t.frame.check()
+    t.next(otherSignIn)
+    t.open({ pubkey: otherPubkey, secretKey: other })
+    await t.frame.check()
+    expect(news(t)).not.toContainEqual(TOLD)
+    t.next(signIn)
+    t.open({ pubkey, secretKey })
+    await t.frame.check()
+    expect(news(t).at(-1)).toEqual(TOLD)
+  })
+
+  it('tells a page that answered as nobody when another person signs in in the first one’s place', async () => {
+    const t = setup(otherSignIn, { pubkey: otherPubkey, secretKey: other })
+    await t.frame.handle(connect, PEEK)
+    t.next(signIn)
+    t.open({ pubkey, secretKey })
+    await t.frame.check()
+    expect(news(t)).toEqual([TOLD])
+  })
+})
+
 describe('a request held while the key is locked', () => {
   it('is answered at once when the key opens while a check is running, not at the next interval', async () => {
-    const posts: (Reply | SignedOutNotice)[] = []
+    const posts: (Reply | SignedOutNotice | SignedInNotice)[] = []
     let key: OpenKey | undefined
     let tapMeanwhile = false
     let reads = 0
@@ -393,7 +484,9 @@ describe('a request held while the key is locked', () => {
     expect(t.posts).toContainEqual({ reply: { id: 'held', error: 'not_signed_in' }, origin: PEEK })
     // Its only result is the first "locked" challenge, never a signature.
     expect(
-      t.posts.filter((p) => 'result' in p.reply && p.reply.id === 'held').map((p) => p.reply),
+      t.posts
+        .filter((p) => 'id' in p.reply && 'result' in p.reply && p.reply.id === 'held')
+        .map((p) => p.reply),
     ).toEqual([expect.objectContaining({ result: 'auth_url' })])
   })
 })
@@ -439,7 +532,7 @@ describe('another person signs in while the app is open (PEEKS-20)', () => {
     t.next(otherSignIn)
     t.open({ pubkey: otherPubkey, secretKey: other })
     await t.frame.check() // and away again
-    expect(t.posts.filter((p) => !('id' in p.reply))).toHaveLength(2)
+    expect(t.posts.filter((p) => !('id' in p.reply) && 'error' in p.reply)).toHaveLength(2)
   })
 
   it('refuses a signature, an encryption and a decryption as signed out, and signs nothing as the new person', async () => {
@@ -505,7 +598,9 @@ describe('another person signs in while the app is open (PEEKS-20)', () => {
     t.advance(CHECK_EVERY_MS) // the next request checks first, and finds the second person
     await t.frame.handle(signRequest('second'), PEEK)
     expect(t.posts.map((p) => p.reply)).toContainEqual({ id: 'second', error: 'not_signed_in' })
-    expect(t.posts.some((p) => 'result' in p.reply && p.reply.id === 'second')).toBe(false)
+    expect(
+      t.posts.some((p) => 'id' in p.reply && 'result' in p.reply && p.reply.id === 'second'),
+    ).toBe(false)
   })
 })
 
@@ -612,7 +707,7 @@ describe('the key’s store does not answer (PEE-107)', () => {
     let give: (key: OpenKey) => void = () => {}
     let slow = false
     let answerNext: LimitsAnswer = signIn
-    const replies: (Reply | SignedOutNotice)[] = []
+    const replies: (Reply | SignedOutNotice | SignedInNotice)[] = []
     const frame = new SignerFrame({
       fetchLimits: async () => answerNext,
       openKey: async () =>
