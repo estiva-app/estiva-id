@@ -398,13 +398,15 @@ const MECHANISM: Record<ErrorReport['how'], string> = {
   refused: 'write-refused',
 }
 
+/** The page signs at Estiva ID, not on the device. */
+const SIGNING_THROUGH_ESTIVA_ID = 'SigningThroughEstivaId'
+
 /**
  * What an app tells on purpose about the key on the person's device, though it
  * comes as an error: nothing crashed, and the person was asked to tap or told
  * the page could not load. Marked handled, so it is not read as a crash
  * (PEE-107: a lost key was filed as "Peek's Desk fails").
  */
-const SIGNING_THROUGH_ESTIVA_ID = 'SigningThroughEstivaId'
 const TOLD_TYPES = new Set(['DeviceSignerSilent', SIGNING_THROUGH_ESTIVA_ID])
 
 /**
@@ -417,6 +419,7 @@ export function expectedOfABot(body: unknown): boolean {
   const { how, error } = (body ?? {}) as { how?: unknown; error?: { type?: unknown } | null }
   return how === 'error' && error?.type === SIGNING_THROUGH_ESTIVA_ID
 }
+
 /** `device key lost (gone-store), within a day`: one Sentry issue per reason, not one more per "within". */
 const KEY_LOST = /^device key lost \(([a-z-]{1,24})\)/
 
