@@ -42,6 +42,7 @@ const LABEL: Record<Outcome, () => string> = {
 }
 
 async function tapAndOpen(): Promise<Outcome> {
+  let sheetShown = false
   try {
     const { getMe, reauthOptions, reauthVerify, tapAndOpenKey } = await import('../api')
     const me = await getMe()
@@ -52,8 +53,10 @@ async function tapAndOpen(): Promise<Outcome> {
       announce()
       return 'opened'
     }
+    const options = await reauthOptions()
+    sheetShown = true
     const { opened, canLock } = await tapAndOpenKey(
-      await reauthOptions(),
+      options,
       true,
       reauthVerify,
       () => me.pubkey ?? '',
@@ -61,7 +64,8 @@ async function tapAndOpen(): Promise<Outcome> {
     if (opened) return 'opened'
     return canLock ? 'failed' : 'cant-lock'
   } catch (error) {
-    if ((error as { status?: number })?.status === 401) {
+    // After the sheet, a 401 is also Estiva ID refusing the passkey (another account's): the sign-in may be fine.
+    if (!sheetShown && (error as { status?: number })?.status === 401) {
       // The signer beside this frame checks the sign-in now, and tells the app to show its own sign-in screen.
       announce()
       return 'signed-out'

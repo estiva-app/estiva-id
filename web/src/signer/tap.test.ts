@@ -105,6 +105,17 @@ describe('the passkey button inside an app on Safari', () => {
     expect(button.textContent).toBe("Couldn't open Peek. Try again.")
   })
 
+  it("does not call a refused passkey, such as another account's, an ended sign-in", async () => {
+    inside('https://peek.estiva.app')
+    const button = page()
+    api.tapAndOpenKey.mockRejectedValue(
+      Object.assign(new Error('That passkey is not one of yours'), { status: 401 }),
+    )
+    await button.click()
+    expect(button.textContent).toBe("Couldn't open Peek. Try again.")
+    expect(button.disabled).toBe(false)
+  })
+
   it("asks for another passkey when the one used can't lock the key", async () => {
     const button = page()
     api.tapAndOpenKey.mockResolvedValue({ result: {}, opened: false, canLock: false })
