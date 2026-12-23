@@ -814,7 +814,5 @@ export const revokeCredential = (id: string) =>
 export const revokeOtherSessions = () =>
   request<{ revoked: number }>('/me/sessions/revoke-others', { method: 'POST' })
 
-export const logout = () => request<{ ok: true }>('/auth/logout', { method: 'POST' })
-
 /** Re-exported so callers do not each import from the WebAuthn package. */
 export type { PublicKeyCredentialCreationOptionsJSON, PublicKeyCredentialRequestOptionsJSON }

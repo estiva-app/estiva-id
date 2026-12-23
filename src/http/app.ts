@@ -13,6 +13,7 @@ import { AppError, toErrorBody, unavailable } from '../errors.js'
 import { type Logger, logger } from '../logger.js'
 import { dropDeviceHalf } from './middleware/device-half.js'
 import { sameOriginWrites } from './middleware/same-origin.js'
+import { finishSignOut } from './middleware/sign-out-note.js'
 import { adminRoutes } from './routes/admin.js'
 import { authRoutes } from './routes/auth.js'
 import { authorizeRoutes } from './routes/authorize.js'
@@ -126,6 +127,7 @@ export function createApp(): Hono<AppEnv> {
   // outage does not get the container restarted.
   // After the request id, so a refused write is logged like any other answer.
   app.use('*', sameOriginWrites)
+  app.use('*', finishSignOut)
 
   app.get('/healthz', (c) => c.json({ status: 'ok' }))
 

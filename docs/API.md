@@ -445,7 +445,9 @@ them; kind:0 is replaceable, so it is a rewrite and safe to run twice.
 
 | Method | Path | Auth | Notes |
 | --- | --- | --- | --- |
-| `GET` | `/logout` | — | RP-initiated logout. Revokes the session and redirects back. |
+| `GET` | `/logout` | — | RP-initiated logout. Revokes the session, sends the tab through each app's signed-out page, and ends at the app. |
+| `POST` | `/logout` | — | Sign out pressed on Estiva ID's own pages. Same-origin only. |
+| `GET` | `/logout/next` | — | Where an app's signed-out page sends the tab back to. |
 
 ```
 /logout?client_id=…&post_logout_redirect_uri=…&state=…
@@ -461,9 +463,26 @@ a redirect, with the same answer: a top-level navigation (PEEK-122).
 without a session, so an unvalidated URI would be an open redirector that needs
 no credentials at all to reach.
 
-**Idempotent.** Logging out a browser that has no session is a `302`, not a
-`401` — the caller's intent is "make there be no session", and there being none
-already satisfies it.
+**It goes through every app.** The page it answers with asks each active app that
+registered a signed-out page (`app_credentials.signed_out_uri`, seeded as
+`/signed-out.html` on the app's own address) whether the page is there, all at
+once and for at most 800 ms. The tab then opens each one that is, except the app
+the sign-out came from, which cleared before it left. Each clears what it keeps
+in the browser and sends the tab back to `/logout/next`. An app that has no page,
+or that stops answering, is passed over and clears when it is next opened: the
+answer sets `estiva_signed_out`, a cookie on the domain Estiva ID shares with its
+apps that holds a number new at every sign-out, and an app that last cleared for
+another number clears before it draws. An app writes the cookie itself as it signs
+somebody out, ending in `.unheard`, so a sign-out pressed with no network counts
+too: a request that brings that ending here ends the sign-in, and the first page
+opened with it first wipes the key opened on this browser. The
+whole pass is cut off after 3 s: no app is started that could not finish in it. A page
+that is shown and never sends the tab back is the app's own fault, which its
+fallback refresh bounds (LEAFO-12, SPEC §4.4).
+
+**Idempotent.** Logging out a browser that has no session is not an error: the
+caller's intent is "make there be no session", and there being none already
+satisfies it. The tab still goes through the apps.
 
 **It does not revoke tokens already issued.** Access tokens are stateless JWTs
 living up to `JWT_TTL_SECONDS`, so an app tab that is already open keeps working
@@ -471,10 +490,14 @@ until its expires. What this guarantees is narrower and exact: **no new entry
 succeeds.** Every app asks for a passkey the next time it boots. Closing the
 remaining window needs PEEK-108 or a per-call revocation check.
 
-A `GET` end-session endpoint is CSRF-able — a third party can force a logout.
-That is the accepted shape of OIDC RP-initiated logout: nothing is disclosed,
-the impact is annoyance, and a form POST from the app's origin cannot carry the
-cookie here anyway.
+**It asks first unless an app sent the tab.** Signing out deletes what the person
+typed and never sent, so a link must not do it. When the `Referer` is not the
+origin of the app the sign-out names, or the request is not for a page
+(`Sec-Fetch-Dest`), nothing is revoked: the answer is a `302` to `/sign-out`,
+which asks "Sign out?" and posts the same address on a yes. Estiva ID's own Sign
+out is that same `POST`. An app must
+therefore leave its `Referrer-Policy` at the browser's default, or at least send
+its origin.
 
 ## Tokens and discovery
 

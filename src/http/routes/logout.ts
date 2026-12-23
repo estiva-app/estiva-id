@@ -32,44 +32,30 @@
  * worth stating exactly: **no new entry succeeds**, and every app asks for a
  * passkey the next time it boots.
  *
+ * ## The apps clear what they keep (LEAFO-12)
+ *
+ * The tab then goes through each registered app's own signed-out page, open or
+ * closed, before it ends where the app asked (`sign-out-pages.ts`; SPEC §4.4).
+ *
  * ## CSRF
  *
- * A `GET` end-session endpoint can be triggered by a third party — an `<img>`
- * tag is enough — which force-logs-out the person. That is the accepted shape of
- * OIDC RP-initiated logout: the impact is annoyance rather than compromise,
- * nothing is disclosed, and the alternative (a form POST from the app's origin)
- * cannot carry the cookie here for the reasons above. It is a deliberate
- * trade-off rather than an oversight.
+ * A `GET` end-session endpoint can be reached by any page or link, and a
+ * sign-out deletes what the person typed and never sent. So only a tab that
+ * comes from the app it names signs out at once: from anywhere else the person
+ * is asked first, as OIDC RP-Initiated Logout §2 has it. The answer, like Estiva
+ * ID's own Sign out, is a POST only our own page can make
+ * (`middleware/same-origin.ts`).
  */
-import { Hono } from 'hono'
-import { deleteCookie, getCookie } from 'hono/cookie'
+import { type Context, Hono } from 'hono'
 import { z } from 'zod'
 import { findAppPolicy } from '../../domain/apps.js'
-import { recordAudit } from '../../domain/audit.js'
 import { isRegisteredRedirectUri } from '../../domain/authorization.js'
-import { deviceKeysFor } from '../../domain/locked-keys.js'
-import { SESSION_COOKIE, resolveSession, revokeSession } from '../../domain/sessions.js'
+import { loadPagesToClear } from '../../domain/signed-out-pages.js'
 import { badRequest } from '../../errors.js'
 import type { AppEnv } from '../app.js'
-import { DEVICE_HALF_COOKIE, DEVICE_HALF_PATH } from '../middleware/device-half.js'
-
-/** The channel Estiva ID's pages and its signer frames share on a browser (`web/src/deviceKey.ts`, `CHANNEL`). */
-export const DEVICE_KEY_CHANNEL = 'estiva-device-key'
-
-/**
- * A page that tells the signers on this browser the sign-in changed, then goes on to `target` (already checked as
- * the app's registered address). Without script it goes on all the same.
- */
-export function signedOutPage(target: string): string {
-  // As a script string: no "</script>" can end it early.
-  const inScript = JSON.stringify(target).replace(/</g, '\\u003c')
-  const inAttribute = target.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;')
-  return `<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="referrer" content="no-referrer"><title>Signed out</title>
-<noscript><meta http-equiv="refresh" content="0;url=${inAttribute}"></noscript></head><body>
-<script>try{var c=new BroadcastChannel(${JSON.stringify(DEVICE_KEY_CHANNEL)});c.postMessage('changed');c.close()}catch(e){}location.replace(${inScript})</script>
-</body></html>`
-}
+import { endSignIn } from '../end-sign-in.js'
+import { noteSignOut } from '../middleware/sign-out-note.js'
+import { signOutNextPage, signOutPage } from '../sign-out-pages.js'
 
 const requestSchema = z.object({
   client_id: z.string().min(1),
@@ -77,83 +63,97 @@ const requestSchema = z.object({
   state: z.string().min(1).max(512).optional(),
 })
 
+/** Where Estiva ID's own Sign out ends: its sign-in screen. */
+const OWN_END = '/'
+
+interface SignOutRequest {
+  clientId?: string
+  end: string
+}
+
+/**
+ * Who asked, and where the sign-out ends. Estiva ID's own Sign out names no app.
+ *
+ * The same allowlist `/authorize` uses, and for the same reason: an end-session
+ * endpoint that sends people wherever it is told is an open redirector, one
+ * that needs no session to reach. So this runs before anything is revoked.
+ */
+async function readRequest(params: Record<string, string>): Promise<SignOutRequest> {
+  if (Object.keys(params).length === 0) return { end: OWN_END }
+  const parsed = requestSchema.safeParse(params)
+  if (!parsed.success) {
+    throw badRequest('Invalid logout request', {
+      issues: parsed.error.issues.map((issue) => ({
+        path: issue.path.join('.'),
+        message: issue.message,
+      })),
+    })
+  }
+  const { client_id, post_logout_redirect_uri, state } = parsed.data
+  const app = await findAppPolicy(client_id)
+  if (!app || app.status !== 'active') {
+    throw badRequest('Unknown or disabled app', { clientId: client_id })
+  }
+  if (!(await isRegisteredRedirectUri(client_id, post_logout_redirect_uri))) {
+    throw badRequest('That post_logout_redirect_uri is not registered for this app')
+  }
+  const end = new URL(post_logout_redirect_uri)
+  if (state) end.searchParams.set('state', state)
+  return { clientId: client_id, end: end.toString() }
+}
+
+/**
+ * The origin that sent the tab here, when it is one that may sign the person
+ * out without asking: the app's that the sign-out names. A picture or a script in an app's
+ * page is not the tab. Not Estiva ID's own either: `/unlock?return=…` goes on to
+ * an address the link named, so a link could borrow it. Our own Sign out posts.
+ */
+function senderToTrust(c: Context<AppEnv>, request: SignOutRequest): string | undefined {
+  const loadedAs = c.req.header('sec-fetch-dest')
+  if (loadedAs !== undefined && loadedAs !== 'document') return undefined
+  const referrer = c.req.header('referer')
+  if (!referrer || !URL.canParse(referrer)) return undefined
+  const { origin } = new URL(referrer)
+  // The app names itself, and the sign-out ends on its own registered address: another app's page cannot do it for it.
+  return request.clientId && origin === new URL(request.end).origin ? origin : undefined
+}
+
 export function logoutRoutes(): Hono<AppEnv> {
   const routes = new Hono<AppEnv>()
 
-  routes.get('/logout', async (c) => {
-    const parsed = requestSchema.safeParse(c.req.query())
-    if (!parsed.success) {
-      throw badRequest('Invalid logout request', {
-        issues: parsed.error.issues.map((issue) => ({
-          path: issue.path.join('.'),
-          message: issue.message,
-        })),
-      })
-    }
-    const { client_id, post_logout_redirect_uri, state } = parsed.data
-
-    const app = await findAppPolicy(client_id)
-    if (!app || app.status !== 'active') {
-      throw badRequest('Unknown or disabled app', { clientId: client_id })
-    }
-
-    /**
-     * The same allowlist `/authorize` uses, and for the same reason.
-     *
-     * An end-session endpoint that redirects wherever it is told is an open
-     * redirector — one that anybody can reach without a session, since logging
-     * out an anonymous browser succeeds. Validating before redirecting is what
-     * stops that, so it happens here rather than after the revocation.
-     */
-    if (!(await isRegisteredRedirectUri(client_id, post_logout_redirect_uri))) {
-      throw badRequest('That post_logout_redirect_uri is not registered for this app')
-    }
-
-    // --- From here the redirect URI is trusted -------------------------------
-
+  async function signOut(c: Context<AppEnv>, request: SignOutRequest, startedBy?: string) {
     /**
      * Logging out when already logged out is a success, not a `401`.
      *
      * The caller's intent is "make there be no session", and there being none
      * already satisfies it. Refusing would make a double-click an error page.
+     * The apps are gone through all the same: a session that was already over
+     * says nothing about what they still keep.
      */
-    const token = getCookie(c, SESSION_COOKIE)
-    const session = token ? await resolveSession(token) : undefined
+    const session = await endSignIn(c, request.clientId)
+    noteSignOut(c)
 
-    if (token) await revokeSession(token)
-    deleteCookie(c, SESSION_COOKIE, { path: '/' })
-    // The phone's half goes too: its copy went with the sign-in (PEEKS-6).
-    deleteCookie(c, DEVICE_HALF_COOKIE, { path: DEVICE_HALF_PATH, secure: true })
-    // Sign-out wipes the key opened on this browser (7c249c6b). The apps reach
-    // this only by a top-level navigation, which runs no page of ours, so the
-    // browser is told to clear Estiva ID's storage on the way through. Only for
-    // a person whose key opens on their device, so nobody else's is touched.
-    const wipesKey = Boolean(session && !session.delegate && (await deviceKeysFor(session.userId)))
-    if (wipesKey) c.header('Clear-Site-Data', '"storage"')
+    // Never kept: a replayed copy would go through the apps without ending the session.
+    c.header('Cache-Control', 'no-store')
+    const pages = await loadPagesToClear(startedBy)
+    // The page wipes that key as well: Safari clears nothing on the header, and a session already over sends none.
+    const forgetKey = !session?.delegate
+    return c.html(signOutPage({ pages, end: request.end, forgetKey }))
+  }
 
-    if (session) {
-      await recordAudit({
-        actorType: 'user',
-        actorUserId: session.userId,
-        actorClientId: client_id,
-        action: 'session.revoke',
-        outcome: 'success',
-        detail: { via: 'end_session' },
-        requestId: c.get('requestId'),
-      })
-    }
+  routes.get('/logout', async (c) => {
+    const request = await readRequest(c.req.query())
+    const sender = senderToTrust(c, request)
+    if (!sender) return c.redirect(`/sign-out${new URL(c.req.url).search}`, 302)
+    return signOut(c, request, sender)
+  })
 
-    const target = new URL(post_logout_redirect_uri)
-    if (state) target.searchParams.set('state', state)
-    // Where a key was wiped, the signers in the person's other app tabs are told on the way through, so those apps
-    // show their sign-in screen at once rather than at their signer's next check (PEEKS-20; SPEC §4.4). A redirect
-    // runs no page of ours, so this one says it and goes on to the app.
-    if (wipesKey) {
-      // Never kept: a replayed copy would go on to the app without ending the session.
-      c.header('Cache-Control', 'no-store')
-      return c.html(signedOutPage(target.toString()))
-    }
-    return c.redirect(target.toString(), 302)
+  /** Sign out pressed on a page of ours: `sameOriginWrites` refuses it from any other. */
+  routes.post('/logout', async (c) => signOut(c, await readRequest(c.req.query())))
+
+  routes.get('/logout/next', (c) => {
+    c.header('Cache-Control', 'no-store')
+    return c.html(signOutNextPage())
   })
 
   return routes
