@@ -199,6 +199,22 @@ describe('the same person signing in again in one browser', () => {
     expect((await renew(renewed.next)).status).toBe(400)
   })
 
+  it('starts a new sign-in for a test account that asks for an older one', async () => {
+    const qa = await createTestAccount({ email: 'qa-1@example.test', displayName: 'QA-1' })
+    const body = { email: 'qa-1@example.test', secret: qa.secret }
+    const first = cookieOf(await post('/auth/test-login', body))
+
+    const old = await post(
+      '/auth/test-login',
+      { ...body, tapped_ago_seconds: 13 * DAY, last_used_ago_seconds: 60 },
+      first,
+    )
+
+    const { expires_at } = (await old.json()) as { expires_at: string }
+    expect((Date.parse(expires_at) - Date.now()) / 1000 / DAY).toBeCloseTo(1, 2)
+    expect(await opens(first)).toBe(false)
+  })
+
   it('gives an app that was on its way in a renewal all the same', async () => {
     const ada = await newPerson('ada@example.test')
     const verifier = randomBytes(32).toString('base64url')
@@ -262,19 +278,102 @@ describe('the same person signing in again in one browser', () => {
     expect((await renew(peek)).status).toBe(400)
   })
 
-  it('follows the passkey tapped last on whether a passkey it adds may open the key', async () => {
+  it('gives a copy of the old cookie nothing: no fresh tap, and no use once the moment is past', async () => {
     const ada = await newPerson('ada@example.test')
-    const { rows } = await query<{ id: string }>(
-      'update webauthn_credentials set opens_key = false returning id',
+    const addPasskey = async (cookie: string) =>
+      (await post('/auth/credentials/options', {}, cookie)).status
+    expect(await addPasskey(ada.cookie)).toBe(200)
+
+    const second = await tap(ada.passkey, ada.cookie)
+
+    expect(second).not.toBe(ada.cookie)
+    expect(await addPasskey(second)).toBe(200)
+    // A request that was on its way still passes, as nobody who just tapped.
+    expect(await opens(ada.cookie)).toBe(true)
+    expect(await addPasskey(ada.cookie)).toBe(403)
+
+    await query("update replaced_session_tokens set replaced_at = now() - interval '11 seconds'")
+    expect(await opens(ada.cookie)).toBe(false)
+    expect(await opens(second)).toBe(true)
+  })
+
+  it('ends with a sign-out from a browser that never got the new cookie', async () => {
+    const ada = await newPerson('ada@example.test')
+    const peek = await openApp(ada.cookie)
+    const lost = await tap(ada.passkey, ada.cookie)
+    await query("update replaced_session_tokens set replaced_at = now() - interval '1 hour'")
+
+    await app.request('/logout', {
+      method: 'POST',
+      headers: { cookie: ada.cookie, 'sec-fetch-site': 'same-origin' },
+    })
+
+    expect(await opens(lost)).toBe(false)
+    expect((await renew(peek)).status).toBe(400)
+  })
+
+  it('carries on, or is ended by somebody else, from a browser that never got the new cookie', async () => {
+    const ada = await newPerson('ada@example.test')
+    const grace = await newPerson('grace@example.test')
+    const peek = await openApp(ada.cookie)
+    const lost = await tap(ada.passkey, ada.cookie)
+    await query("update replaced_session_tokens set replaced_at = now() - interval '1 hour'")
+
+    const third = await tap(ada.passkey, ada.cookie)
+    expect(await opens(third)).toBe(true)
+    const renewed = await renew(peek)
+    expect(renewed.status).toBe(200)
+
+    await tap(grace.passkey, ada.cookie)
+    for (const cookie of [lost, third]) expect(await opens(cookie)).toBe(false)
+    expect((await renew(renewed.next)).status).toBe(400)
+  })
+
+  it('keeps one sign-in when two taps arrive at once, and Sign out ends it', async () => {
+    const ada = await newPerson('ada@example.test')
+    const peek = await openApp(ada.cookie)
+
+    const both = await Promise.all([tap(ada.passkey, ada.cookie), tap(ada.passkey, ada.cookie)])
+
+    const live = await query('select id from sessions where revoked_at is null')
+    expect(live.rowCount).toBe(1)
+    await post('/auth/logout', {}, both[0])
+    for (const cookie of both) expect(await opens(cookie)).toBe(false)
+    expect((await renew(peek)).status).toBe(400)
+  })
+
+  it('belongs to the passkey tapped last, which decides whether one it adds may open the key', async () => {
+    const ada = await newPerson('ada@example.test')
+    const added = authenticator()
+    await post(
+      '/auth/register/verify',
+      added.register(await challenge('/auth/credentials/options', {}, ada.cookie)),
+      ada.cookie,
     )
-    const other = await createSession({ userId: await idOf('ada@example.test') })
-    const cookie = `estiva_id_session=${other.token}`
-    expect(await sessionOpensKey(other.id)).toBe(true)
+    const second = await tap(added, ada.cookie)
 
-    await tap(ada.passkey, cookie)
+    const passkeys = async (cookie: string) =>
+      (
+        (await (await app.request('/me/credentials', { headers: { cookie } })).json()) as {
+          credentials: { id: string; signedInWith: boolean }[]
+        }
+      ).credentials
+    const now = (await passkeys(second)).filter((one) => one.signedInWith)
+    expect(now).toHaveLength(1)
+    const [newest] = (
+      await query<{ id: string }>(
+        'select id from webauthn_credentials order by created_at desc limit 1',
+      )
+    ).rows
+    expect(now[0]?.id).toBe(newest?.id)
 
+    const { rows } = await query<{ id: string }>(
+      'update webauthn_credentials set opens_key = false where id = $1 returning id',
+      [newest?.id],
+    )
     expect(rows).toHaveLength(1)
-    expect(await sessionOpensKey(other.id)).toBe(false)
+    const session = await query<{ id: string }>('select id from sessions where revoked_at is null')
+    expect(await sessionOpensKey(session.rows[0]?.id as string)).toBe(false)
   })
 })
 
@@ -298,7 +397,7 @@ describe('a sign-in that hands no app over', () => {
     expect(ended.rowCount).toBe(1)
   })
 
-  it('ends the sign-in before an invite, somebody else’s included', async () => {
+  it('ends the other person’s sign-in and apps when somebody takes an invite', async () => {
     const ada = await newPerson('ada@example.test')
     const adasApp = await openApp(ada.cookie)
     const invite = await createInvite({

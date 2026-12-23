@@ -40,7 +40,7 @@ export async function startSignIn(
 }
 
 async function endReplaced(c: Context<AppEnv>, token: string): Promise<void> {
-  const replaced = await peekSession(token)
+  const replaced = await peekSession(token, 'end')
   if (!replaced) return
   await revokeSession(token)
   await recordAudit({

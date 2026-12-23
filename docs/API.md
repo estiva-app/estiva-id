@@ -26,7 +26,9 @@ Two authentication modes:
   never carries it, so the idle end lives on the session row. A bot's
   delegated session keeps a fixed 24 hours and has no idle end.
   A browser holds **one** session. The same person signing in again carries
-  theirs on for a new 14 days, and the apps opened in it keep renewing. Any
+  theirs on for a new 14 days under a new cookie, and the apps opened in it keep
+  renewing. The old cookie answers for 10 more seconds, without the new passkey
+  tap, and after that can only end the sign-in. Any
   other sign-in (another person's, or one through an invite or a recovery
   link) ends the session it replaces, audited as `session.revoke` with
   `detail.via: replaced`.

@@ -2,7 +2,7 @@ import type { Context } from 'hono'
 import { deleteCookie, getCookie } from 'hono/cookie'
 import { recordAudit } from '../domain/audit.js'
 import { deviceKeysFor } from '../domain/locked-keys.js'
-import { SESSION_COOKIE, type Session, resolveSession, revokeSession } from '../domain/sessions.js'
+import { SESSION_COOKIE, type Session, peekSession, revokeSession } from '../domain/sessions.js'
 import type { AppEnv } from './app.js'
 import { DEVICE_HALF_COOKIE, DEVICE_HALF_PATH } from './middleware/device-half.js'
 
@@ -12,7 +12,7 @@ export async function endSignIn(
   clientId?: string,
 ): Promise<Session | undefined> {
   const token = getCookie(c, SESSION_COOKIE)
-  const session = token ? await resolveSession(token) : undefined
+  const session = token ? await peekSession(token, 'end') : undefined
 
   if (token) await revokeSession(token)
   deleteCookie(c, SESSION_COOKIE, { path: '/' })
