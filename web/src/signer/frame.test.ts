@@ -89,6 +89,28 @@ describe('checking the sign-in', () => {
     expect(t.posts).toEqual([{ reply: { id: 'r1', error: 'not_signed_in' }, origin: PEEK }])
   })
 
+  it('says signed out, and asks for no tap, when a sign-out took the key before this page heard of it', async () => {
+    const t = setup(signIn, { pubkey, secretKey })
+    await t.frame.check()
+    t.open(undefined)
+    t.next({ kind: 'signed-out' })
+    await t.frame.handle(signRequest(), PEEK)
+    expect(t.posts.map(({ reply }) => reply)).toContainEqual({ id: 'r1', error: 'not_signed_in' })
+    expect(JSON.stringify(t.posts)).not.toContain('/unlock')
+  })
+
+  it('still asks for the tap, once, when the key is gone and the person is signed in, or Estiva ID cannot be reached', async () => {
+    for (const found of [signIn, { kind: 'unknown' } as const]) {
+      const t = setup(signIn, { pubkey, secretKey })
+      await t.frame.check()
+      t.open(undefined)
+      t.next(found)
+      await t.frame.handle(signRequest(), PEEK)
+      expect(t.posts).toHaveLength(1)
+      expect(JSON.stringify(t.posts)).toContain('/unlock')
+    }
+  })
+
   it('keeps the key when Estiva ID cannot be reached, offline or failing', async () => {
     const t = setup(signIn, { pubkey, secretKey })
     await t.frame.check()

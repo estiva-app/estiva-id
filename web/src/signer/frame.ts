@@ -139,6 +139,7 @@ export class SignerFrame {
   }
 
   private again = false
+  private checksDone = 0
 
   private async runCheck(): Promise<void> {
     let found: LimitsAnswer
@@ -148,6 +149,7 @@ export class SignerFrame {
       found = { kind: 'unknown' }
     }
     this.checkedAt = this.now()
+    this.checksDone++
     if (found.kind === 'unknown') {
       // Keep what we knew: an offline open must not cost a passkey tap.
       if (this.signIn.state === 'unknown') return
@@ -253,6 +255,7 @@ export class SignerFrame {
    */
   private async attempt(request: Request, origin: string, before?: Held): Promise<void> {
     const heldFor = before?.pubkey
+    const checksBefore = this.checksDone
     if (heldFor === undefined && this.stale()) await this.check()
     if (heldFor === undefined) await this.settling?.catch(() => undefined)
     if (this.signIn.state === 'unknown') {
@@ -288,6 +291,14 @@ export class SignerFrame {
       storeSilent: () => this.storeSilent,
       unlockUrl: (a) => this.deps.unlockUrl(a.name.replace(/^Estiva /, '')),
     })
+    /**
+     * A sign-out takes the key a moment before this page hears of it. Asked for a tap then, the app would go to our
+     * unlock page instead of its own sign-in screen (LEAFO-12). So a key found gone is checked against the sign-in
+     * first, unless it just was. Never for a held request: a check is what retries it.
+     */
+    if (waiting && reply !== undefined && !before && this.checksDone === checksBefore) {
+      await this.check()
+    }
     // Reading the key can take seconds: a sign-out or another person's sign-in learnt meanwhile ends this request too.
     const now = this.signIn as SignIn
     if (now.state !== 'signed-in' || now.limits.pubkey !== limits.pubkey) {
