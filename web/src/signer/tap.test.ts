@@ -34,7 +34,8 @@ function page() {
   }
   const document = {
     head: { appendChild() {} },
-    createElement: (tag: string) => (tag === 'button' ? button : { textContent: '' }),
+    createElement: (tag: string) =>
+      tag === 'button' ? button : { textContent: '', style: {}, setAttribute() {} },
   }
   mountTap({ append() {} } as never, document as never)
   return button
