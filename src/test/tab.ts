@@ -37,7 +37,7 @@ export class FakeTab {
   /** Show one of our pages and run its script. */
   open(html: string): void {
     const page = ++this.page
-    const script = html.match(/<script>([\s\S]*)<\/script>/)?.[1] ?? ''
+    const script = html.slice(html.indexOf('<script>') + 8, html.lastIndexOf('</script>'))
     const scope = {
       sessionStorage: {
         getItem: (key: string) => this.storage.get(key) ?? null,
