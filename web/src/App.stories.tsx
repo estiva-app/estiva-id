@@ -49,6 +49,9 @@ type Story = StoryObj<typeof meta>
  */
 export const Account: Story = {}
 
+/** A sign-out that did not start in an app or on this page asks first (LEAFO-12). */
+export const SignOutAsked: Story = { parameters: { path: '/sign-out' } }
+
 /** The same page for somebody who is not an admin - no Admin action in the header. */
 export const AccountAsMember: Story = {
   parameters: { api: { ...account, '/me': { ...me, role: 'member' } } },
