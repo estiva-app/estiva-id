@@ -17,7 +17,29 @@ import { promptClosed } from '../passkeyPrompt'
 /** The label on Peek's sign-in button today (`CONTINUE_LABEL` in `@estiva-app/identity`). */
 const CONTINUE_LABEL = 'Continue with passkey'
 
-type Outcome = 'opened' | 'cancelled' | 'failed' | 'signed-out'
+type Outcome = 'opened' | 'cancelled' | 'failed' | 'cant-lock' | 'signed-out'
+
+/** The app around this frame, by the name on its own page. Safari, the only browser shown this button, tells its address. */
+function appName(): string {
+  const around = globalThis.location?.ancestorOrigins?.[0]
+  const name = around && new URL(around).hostname.split('.')[0]
+  return { peek: 'Peek', ship: 'Ship', leaf: 'Leaf' }[name ?? ''] ?? 'your apps'
+}
+
+/**
+ * What the button says after a tap, in the words of the approved cards
+ * (`KeyOnDevice.stories.tsx`). They are the button's own label because the
+ * apps' frame is only as big as the button: a line under it is never seen
+ * (PEEKS-19).
+ */
+const LABEL: Record<Outcome, () => string> = {
+  opened: () => CONTINUE_LABEL,
+  // A cancelled sheet brings the button back with nothing said.
+  cancelled: () => CONTINUE_LABEL,
+  failed: () => `Couldn't open ${appName()}. Try again.`,
+  'cant-lock': () => 'Choose another passkey',
+  'signed-out': () => 'Sign in again to continue.',
+}
 
 async function tapAndOpen(): Promise<Outcome> {
   try {
@@ -30,15 +52,20 @@ async function tapAndOpen(): Promise<Outcome> {
       announce()
       return 'opened'
     }
-    const { opened } = await tapAndOpenKey(
+    const { opened, canLock } = await tapAndOpenKey(
       await reauthOptions(),
       true,
       reauthVerify,
       () => me.pubkey ?? '',
     )
-    return opened ? 'opened' : 'failed'
+    if (opened) return 'opened'
+    return canLock ? 'failed' : 'cant-lock'
   } catch (error) {
-    if ((error as { status?: number })?.status === 401) return 'signed-out'
+    if ((error as { status?: number })?.status === 401) {
+      // The signer beside this frame checks the sign-in now, and tells the app to show its own sign-in screen.
+      announce()
+      return 'signed-out'
+    }
     return promptClosed(error) ? 'cancelled' : 'failed'
   }
 }
@@ -48,27 +75,20 @@ export function mountTap(root: HTMLElement, document: Document = globalThis.docu
   const style = document.createElement('style')
   style.textContent =
     'html,body{margin:0;height:100%;background:transparent}' +
-    'button{font:600 14px system-ui,-apple-system,sans-serif;width:100%;height:100%;border:0;border-radius:8px;' +
+    'button{font:600 14px system-ui,-apple-system,sans-serif;width:100%;height:100%;border:0;border-radius:8px;padding:0 8px;' +
     'background:#111;color:#fff;cursor:pointer}button:disabled{opacity:.6;cursor:default}' +
     '@media(prefers-color-scheme:dark){button{background:#fff;color:#111}}'
   document.head.appendChild(style)
   const button = document.createElement('button')
   button.type = 'button'
   button.textContent = CONTINUE_LABEL
+  // A changed label is read out, as the line it replaced was.
+  button.setAttribute('aria-live', 'polite')
   button.addEventListener('click', async () => {
     button.disabled = true
     const outcome = await tapAndOpen()
-    // A cancelled sheet brings the button back with nothing said; a failure says so.
     button.disabled = outcome === 'opened'
-    note.textContent =
-      outcome === 'failed'
-        ? 'That sign-in did not complete. Try again.'
-        : outcome === 'signed-out'
-          ? 'Sign in again to continue.'
-          : ''
+    button.textContent = LABEL[outcome]()
   })
-  const note = document.createElement('div')
-  note.setAttribute('role', 'status')
-  note.style.cssText = 'font:12px system-ui;text-align:center;margin-top:4px'
-  root.append(button, note)
+  root.append(button)
 }
