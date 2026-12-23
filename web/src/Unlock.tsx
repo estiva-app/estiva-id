@@ -9,7 +9,6 @@
  *   can't lock a key (Windows Hello), or none of theirs can. They use another
  *   one, or save one here; there is no skip (Miky, 11 Dec 2026).
  */
-import { startRegistration } from '@simplewebauthn/browser'
 import { useEffect, useState } from 'react'
 import { ConfirmNotice } from './ConfirmNotice'
 import { type KeyBusy, KeyOnDevice } from './KeyOnDevice'
@@ -27,7 +26,7 @@ import {
   verifyCredential,
 } from './api'
 import { openPubkey } from './deviceKey'
-import { promptClosed } from './passkeyPrompt'
+import { createKeyPasskey, promptClosed } from './passkeyPrompt'
 import { unlockCard } from './unlockCard'
 
 /** Only our own apps are named on the card; anything else reads as "your apps". */
@@ -119,11 +118,9 @@ export function Unlock({ me, credentials: loaded, onDone }: Props) {
       const options = await enrolCredentialOptions().finally(stopListening)
       if (confirmed) setNote('Confirmed. Now create the new passkey.')
 
-      let made: Awaited<ReturnType<typeof startRegistration>>
+      let made: Awaited<ReturnType<typeof createKeyPasskey>>
       try {
-        // `prf: {}` asks for a passkey made to lock: some can only if told now.
-        const extensions = { ...options.extensions, prf: {} }
-        made = await startRegistration({ optionsJSON: { ...options, extensions } })
+        made = await createKeyPasskey(options)
       } catch (caught) {
         setNote(null)
         // Refused because that place already holds one of theirs, perhaps one
