@@ -46,6 +46,19 @@ describe('whose handle is whose', () => {
     expect(await ask('?name=katerina')).toMatchObject({ names: { katerina: pubkey } })
   })
 
+  it('names the key the person has now, never one they had before', async () => {
+    const { id, pubkey } = await person('katerina')
+    await query("update user_keys set status = 'rotated' where user_id = $1", [id])
+    expect(await ask('?name=katerina')).toEqual(NOBODY)
+    const now = 'b'.repeat(64)
+    await query("insert into user_keys (user_id, pubkey, envelope) values ($1, $2, '{}')", [
+      id,
+      now,
+    ])
+    expect(now).not.toBe(pubkey)
+    expect(await ask('?name=katerina')).toMatchObject({ names: { katerina: now } })
+  })
+
   it('names nobody for a handle nobody has, or one held in another company', async () => {
     await person('anna', 'other.test')
     expect(await ask('?name=nobody')).toEqual(NOBODY)
