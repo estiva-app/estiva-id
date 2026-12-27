@@ -204,6 +204,7 @@ than inside it.
 | --- | --- | --- | --- |
 | `POST` | `/directory/lookup` | Bearer JWT | Body `{ pubkeys: string[] }`, at most 200. |
 | `GET` | `/directory/:pubkey` | Bearer JWT | One person. `404` if nobody holds that key. |
+| `GET` | `/.well-known/nostr.json?name=` | none | NIP-05: which key a handle belongs to now, for the company's own address to pass on. Active people and agents only; `{"names":{},"relays":{}}` for anyone else, and without a name. Any origin may read it. |
 
 ```json
 { "contacts": [ { "pubkey": "…", "displayName": "Grace Hopper",

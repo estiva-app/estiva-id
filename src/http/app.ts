@@ -20,6 +20,7 @@ import { authorizeRoutes } from './routes/authorize.js'
 import { avatarRoutes } from './routes/avatar.js'
 import { deviceRoutes } from './routes/device.js'
 import { directoryRoutes } from './routes/directory.js'
+import { handleRoutes } from './routes/handles.js'
 import { inviteRoutes } from './routes/invites.js'
 import { logoutRoutes } from './routes/logout.js'
 import { nip44Routes } from './routes/nip44.js'
@@ -165,6 +166,7 @@ export function createApp(): Hono<AppEnv> {
   app.route('/', avatarRoutes())
   app.route('/', adminRoutes())
   app.route('/', directoryRoutes())
+  app.route('/', handleRoutes())
 
   // After the API routes, so the UI's catch-all can never shadow one, and only
   // when a build is present — see ui.ts.
