@@ -59,6 +59,12 @@ describe('whose handle is whose', () => {
     expect(await ask('?name=%25')).toEqual(NOBODY)
   })
 
+  it('names nobody, and does not fail, for a name no handle can be', async () => {
+    const answer = await app.request('/.well-known/nostr.json?name=%00')
+    expect(answer.status).toBe(200)
+    expect(await answer.json()).toEqual(NOBODY)
+  })
+
   it('can be read by a page on any site, and no copy of the answer is kept', async () => {
     const answer = await app.request('/.well-known/nostr.json?name=x', {
       headers: { origin: 'https://somewhere.example' },

@@ -25,7 +25,7 @@ import { avatarDisplayUrl } from './avatar-url.js'
 import { withUserSecretKey } from './keys.js'
 
 /** NIP-05 restricts the local part; the relay resolves `?name=` case-insensitively. */
-const HANDLE_PATTERN = /^[a-z0-9\-_.]+$/
+export const HANDLE_PATTERN = /^[a-z0-9\-_.]+$/
 
 export interface Profile {
   displayName: string | null

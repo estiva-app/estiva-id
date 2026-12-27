@@ -11,6 +11,7 @@
 import { Hono } from 'hono'
 import { config } from '../../config.js'
 import { queryOne } from '../../db/pool.js'
+import { HANDLE_PATTERN } from '../../domain/profile.js'
 import type { AppEnv } from '../app.js'
 
 async function holderOf(handle: string, communityHost: string): Promise<string | undefined> {
@@ -31,7 +32,8 @@ export function handleRoutes(): Hono<AppEnv> {
   routes.get('/.well-known/nostr.json', async (c) => {
     const host = config().COMMUNITY_HOST
     const name = c.req.query('name')?.trim().toLowerCase()
-    const pubkey = name && host ? await holderOf(name, host) : undefined
+    const pubkey =
+      name && HANDLE_PATTERN.test(name) && host ? await holderOf(name, host) : undefined
     // Any page may ask, as NIP-05 needs, and nothing keeps an answer past the moment it stops being true.
     c.header('access-control-allow-origin', '*')
     c.header('cache-control', 'no-store')
