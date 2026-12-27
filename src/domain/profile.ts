@@ -24,8 +24,8 @@ import { recordAudit } from './audit.js'
 import { avatarDisplayUrl } from './avatar-url.js'
 import { withUserSecretKey } from './keys.js'
 
-/** NIP-05 restricts the local part; the relay resolves `?name=` case-insensitively. */
-export const HANDLE_PATTERN = /^[a-z0-9\-_.]+$/
+/** NIP-05 restricts the local part; the relay resolves `?name=` case-insensitively. A bare `_` is the address itself, never a person. */
+export const HANDLE_PATTERN = /^(?!_$)[a-z0-9\-_.]+$/
 
 export interface Profile {
   displayName: string | null

@@ -78,6 +78,19 @@ describe('whose handle is whose', () => {
     expect(await answer.json()).toEqual(NOBODY)
   })
 
+  it('names nobody for the company address itself, even if somebody took "_" as a handle', async () => {
+    await person('_')
+    expect(await ask('?name=_')).toEqual(NOBODY)
+  })
+
+  it('leaves an unfinished sign-out for Estiva ID to finish', async () => {
+    const answer = await app.request('https://estiva.test/.well-known/nostr.json?name=x', {
+      headers: { cookie: 'estiva_signed_out=1766860000000.unheard', 'sec-fetch-dest': 'document' },
+    })
+    expect(answer.headers.get('set-cookie')).toBeNull()
+    expect(await answer.json()).toEqual(NOBODY)
+  })
+
   it('can be read by a page on any site, and no copy of the answer is kept', async () => {
     const answer = await app.request('/.well-known/nostr.json?name=x', {
       headers: { origin: 'https://somewhere.example' },

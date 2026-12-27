@@ -126,6 +126,9 @@ export function createApp(): Hono<AppEnv> {
   // outage does not get the container restarted.
   // After the request id, so a refused write is logged like any other answer.
   app.use('*', sameOriginWrites)
+  // Before the sign-out note is read: this one is asked at the company's address
+  // too, where no sign-out can finish, so the note stays for Estiva ID's own pages.
+  app.route('/', handleRoutes())
   app.use('*', finishSignOut)
 
   app.get('/healthz', (c) => c.json({ status: 'ok' }))
@@ -166,7 +169,6 @@ export function createApp(): Hono<AppEnv> {
   app.route('/', avatarRoutes())
   app.route('/', adminRoutes())
   app.route('/', directoryRoutes())
-  app.route('/', handleRoutes())
 
   // After the API routes, so the UI's catch-all can never shadow one, and only
   // when a build is present — see ui.ts.
