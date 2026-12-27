@@ -3,8 +3,13 @@ name: storybook
 # Estiva ID's Storybook on Cloudflare Pages: main at id-storybook.estiva.app, a preview at
 # <branch>.estiva-id-storybook.pages.dev for a concept/* branch or a pull
 # request labelled `storybook` (Miky, 2026-10-12 — not every push, which would
-# have been ~1,100 runs a month across the apps). The workflow lives in
-# estiva-foundation; Cloudflare Access decides who may open it.
+# have been ~1,100 runs a month across the apps). Cloudflare Access decides who
+# may open it.
+#
+# Its own job rather than estiva-foundation's storybook-pages.yml: that one
+# installs through the npm install action, which needs a package-lock.json, and
+# this repo moved to pnpm on 5 Dec (EST-9), so every run since then failed at
+# install. The publish step is that workflow's, unchanged.
 
 on:
   push:
@@ -17,10 +22,50 @@ concurrency:
   group: storybook-${{ github.head_ref || github.ref_name }}
   cancel-in-progress: true
 
+permissions:
+  contents: read
+
 jobs:
   storybook:
     if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'storybook')
-    uses: estiva-app/estiva-foundation/.github/workflows/storybook-pages.yml@ci-v2
-    with:
-      project: estiva-id-storybook
-    secrets: inherit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
+
+      - name: Build the Storybook
+        run: pnpm exec storybook build -o storybook-static --quiet
+
+      - name: Publish to Cloudflare Pages
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          PROJECT: estiva-id-storybook
+          BRANCH: ${{ github.head_ref || github.ref_name }}
+          SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          if [ -z "$CLOUDFLARE_API_TOKEN" ] || [ -z "$CLOUDFLARE_ACCOUNT_ID" ]; then
+            echo "::notice::Built, not published: CLOUDFLARE_API_TOKEN or CLOUDFLARE_ACCOUNT_ID is not available to this run."
+            exit 0
+          fi
+          wrangler="npx --yes wrangler@4.141.0"
+          if ! $wrangler pages project list --json | grep -q "\"$PROJECT\""; then
+            $wrangler pages project create "$PROJECT" --production-branch main
+          fi
+          $wrangler pages deploy storybook-static --project-name "$PROJECT" \
+            --branch "$BRANCH" --commit-hash "$SHA" --commit-dirty=true | tee deploy.out
+          {
+            echo "### Storybook — \`$BRANCH\`"
+            grep -oE 'https://[^ ]+\.pages\.dev' deploy.out | sort -u | sed 's/^/- /'
+          } >> "$GITHUB_STEP_SUMMARY"

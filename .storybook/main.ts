@@ -15,6 +15,8 @@ import type { StorybookConfig } from '@storybook/react-vite'
 const config: StorybookConfig = {
   stories: ['../web/src/**/*.stories.@(ts|tsx)'],
   addons: ['@storybook/addon-docs'],
+  // The prototype's passkey test, at /passkey-test/ (concept branch only).
+  staticDirs: ['../web/concept-static'],
   framework: '@storybook/react-vite',
   // The app's `vite.config.ts` proxies the API to the Hono process for
   // `pnpm dev:web`. A story never reaches that server — the harness answers

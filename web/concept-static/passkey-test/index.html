@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Passkey test</title>
+<style>
+  :root { font-family: Geist, system-ui, sans-serif; color: #18181b; background: #f4f4f5; }
+  body { margin: 0; padding: 1.25rem; }
+  main { max-width: 30rem; margin: 0 auto; }
+  h1 { font-size: 1.25rem; margin: .5rem 0 1rem; }
+  section { background: #fff; border: 1px solid #e4e4e7; border-radius: .75rem; padding: 1.25rem; margin-bottom: 1rem; }
+  p { line-height: 1.5; margin: 0 0 .9rem; }
+  .muted { color: #52525b; font-size: .9rem; }
+  button { font: inherit; padding: .65rem 1rem; border-radius: .5rem; border: 1px solid #d4d4d8; background: #fff; cursor: pointer; }
+  button.primary { background: #8b5cf6; border-color: #8b5cf6; color: #fff; font-weight: 500; }
+  .row { display: flex; gap: .6rem; flex-wrap: wrap; }
+  .big { font-size: 1.1rem; font-weight: 600; }
+  .result { background: #f4f4f5; border-radius: .5rem; padding: .75rem; font-family: "Geist Mono", ui-monospace, monospace; font-size: .82rem; line-height: 1.5; overflow-wrap: anywhere; margin-bottom: .9rem; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Passkey test</h1>
+  <section id="card" aria-live="polite"></section>
+  <section id="done" hidden>
+    <p><strong>Results on this device</strong></p>
+    <div id="runs"></div>
+    <div class="row"><button type="button" id="copy">Copy the results</button></div>
+  </section>
+  <p class="muted">This page is a test, not Estiva ID. It makes its own passkey, “Estiva passkey test”, and a made-up key. It can't reach your Estiva passkeys or your key, and it sends nothing anywhere.</p>
+</main>
+<script type="module" src="./test.js"></script>
+</body>
+</html>
