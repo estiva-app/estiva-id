@@ -20,6 +20,7 @@ import { authorizeRoutes } from './routes/authorize.js'
 import { avatarRoutes } from './routes/avatar.js'
 import { deviceRoutes } from './routes/device.js'
 import { directoryRoutes } from './routes/directory.js'
+import { handleRoutes } from './routes/handles.js'
 import { inviteRoutes } from './routes/invites.js'
 import { logoutRoutes } from './routes/logout.js'
 import { nip44Routes } from './routes/nip44.js'
@@ -125,6 +126,9 @@ export function createApp(): Hono<AppEnv> {
   // outage does not get the container restarted.
   // After the request id, so a refused write is logged like any other answer.
   app.use('*', sameOriginWrites)
+  // Before the sign-out note is read: this one is asked at the company's address
+  // too, where no sign-out can finish, so the note stays for Estiva ID's own pages.
+  app.route('/', handleRoutes())
   app.use('*', finishSignOut)
 
   app.get('/healthz', (c) => c.json({ status: 'ok' }))
