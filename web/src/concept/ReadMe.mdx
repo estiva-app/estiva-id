@@ -1,0 +1,48 @@
+import { Meta } from '@storybook/addon-docs/blocks'
+
+<Meta title="Prototype/Only you can open your key/Read me" />
+
+export const all = '?path=/story/prototype-only-you-can-open-your-key-every-state--'
+export const go = '?path=/story/prototype-only-you-can-open-your-key-click-through--'
+export const menu = 'https://concept-estiva-id-cannot-ope.estiva-ui-storybook.pages.dev/?path=/story/prototype-only-you-can-open-your-key-account-menu--'
+
+# Only you can open your key: prototype
+
+What people see once their key opens only with their own passkeys. Drawn on today's Estiva ID. Nothing works behind the buttons.
+
+Start with **Click through**: each one is a moment from start to end. The dashed box stands in for the browser's own passkey window, so you pick what the person does there, cancelling included. **Every state** shows each screen's states side by side.
+
+## The moments
+
+| Moment | What you see | Look at |
+| --- | --- | --- |
+| Someone joins from an invite | Their first passkey, then a second one asked for right after. **Not now** skips it. | <a href={`${go}joining`} target="_top">click through</a> · <a href={`${all}join-states`} target="_top">first</a> · <a href={`${all}second-states`} target="_top">second</a> |
+| They have only Windows Hello | It signs them in but can't open the apps, so joining asks for one more. No skip. Coming back later lands here. | <a href={`${go}joining`} target="_top">click through</a> (pick Windows Hello) · <a href={`${all}windows-hello`} target="_top">states</a> |
+| One passkey so far | A reminder in Estiva ID, and one row in the account menu of Peek, Ship and Leaf. Both go at two. | <a href={`${all}reminder-states`} target="_top">Estiva ID</a> · <a href={`${menu}in-the-top-bar`} target="_top">account menu</a> |
+| Adding a passkey | The page says where it went and whether it opens the apps. A phone that has none is told what to do. | <a href={`${go}adding-a-second`} target="_top">click through</a> · <a href={`${go}adding-on-a-phone`} target="_top">on a phone</a> · <a href={`${all}passkey-states`} target="_top">Your passkeys</a> |
+| Someone lost their passkeys | An admin's link signs them in. Then: try a passkey from before, use a device that still opens, or start again. | <a href={`${go}recovery-link-flow`} target="_top">click through</a> · <a href={`${all}link-states`} target="_top">signing in</a> · <a href={`${all}open-key-states`} target="_top">opening the key</a> |
+| Starting again | What they keep and what they lose, then keeping Claude as their agent. | <a href={`${all}start-again-states`} target="_top">states</a> |
+| Another device still has the key from before | It says what happened and asks for one sign-in. | <a href={`${all}other-devices`} target="_top">states</a> |
+| As an admin | A recovery link, undoing a new key made by mistake, removing someone and putting them back. | <a href={`${go}as-an-admin`} target="_top">click through</a> · <a href={`${all}admin-recovery`} target="_top">link</a> · <a href={`${all}admin-new-key`} target="_top">undo</a> · <a href={`${all}admin-remove`} target="_top">remove, put back</a> |
+| Claude asks to test as you | One approval for a day, and **Revoke**. A developer's tool. | <a href={`${go}claude-tests`} target="_top">click through</a> · <a href={`${all}claude-asks`} target="_top">approving</a> · <a href={`${all}claude-testing`} target="_top">while it tests</a> |
+
+A cancelled passkey window brings the button back with nothing said, as today.
+
+## Changed from today
+
+- **Joining:** a second passkey is asked for, and Windows Hello alone doesn't finish it.
+- **Your passkeys:** a passkey that can't open the apps says so. **Revoke** is off on the only one that can, even when others are listed. The button reads **Add a passkey**.
+- **Recovery link:** the passkey made from it signs you in and no more. The passkeys you had keep working until you start again.
+- **Reinstate:** the person comes back with the same passkeys.
+- **Claude's approval:** says it can do everything you can, and works while Estiva is open on one of your devices.
+
+## New here
+
+- **The reminder** in Estiva ID, and its row in the account menu.
+- **Open your key**, with its three ways, and **Start again with a new key?**
+- **New key**, on an admin's page for a person who started again.
+- **What Claude's test browser shows** while it waits, or when the day is over.
+
+All of them use Estiva ID's own card, notice, list and buttons. The menu row is the shared menu's own.
+
+Copy: 156 strings, sample names and dates included, longest 20 words, 2 shortened.

@@ -13,7 +13,7 @@
 import type { StorybookConfig } from '@storybook/react-vite'
 
 const config: StorybookConfig = {
-  stories: ['../web/src/**/*.stories.@(ts|tsx)'],
+  stories: ['../web/src/**/*.mdx', '../web/src/**/*.stories.@(ts|tsx)'],
   addons: ['@storybook/addon-docs'],
   // The prototype's passkey test, at /passkey-test/ (concept branch only).
   staticDirs: ['../web/concept-static'],
