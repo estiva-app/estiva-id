@@ -305,7 +305,7 @@ describe('the locked copy', () => {
     expect((await signIn(device, true)).body.deviceKey?.locked).toEqual(copyFor(pubkey))
   })
 
-  it('replaces a copy of a key the person no longer holds', async () => {
+  it('replaces a copy of a key the person no longer holds, and has not opened the new key yet', async () => {
     const { device, pubkey, userId } = await register('ada@example.test')
     const credential = await queryOne<{ id: string }>(
       'select id from webauthn_credentials where user_id = $1',
@@ -316,9 +316,13 @@ describe('the locked copy', () => {
        values ($1, $2, $3, 1, '\\x00', '\\x00')`,
       [credential?.id, userId, 'e'.repeat(64)],
     )
+    await query('update webauthn_credentials set key_opened_at = now() where id = $1', [
+      credential?.id,
+    ])
     const tap = await signIn(device, true)
     expect(tap.body.deviceKey?.handOver?.pubkey).toBe(pubkey)
     expect((await keepCopy(userId, tap, copyFor(pubkey))).status).toBe(200)
+    expect(await opens(tap.cookie)).toEqual(['ready'])
     expect((await signIn(device, true)).body.deviceKey?.locked).toEqual(copyFor(pubkey))
   })
 
