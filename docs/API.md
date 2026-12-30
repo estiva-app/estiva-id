@@ -70,12 +70,37 @@ sends neither header and is not affected.
 | `POST` | `/auth/credentials/options` | Session | Enrol **another** passkey on an existing account. Verify with `/auth/register/verify`. |
 | `POST` | `/auth/logout` | Session | Revokes the session. Same-origin only — see `GET /logout` for apps. |
 | `GET` | `/me` | Session | `{ id, email, displayName, status, role, pubkey }`. |
-| `GET` | `/me/credentials` | Session | Summaries only — no public keys, no raw credential ids. |
-| `DELETE` | `/me/credentials/:id` | Session | `404` if not yours. `409` if it is your only passkey. |
-| `POST` | `/auth/reauth/options` | Session | Confirm it is still you: an assertion offered only your own passkeys. |
+| `GET` | `/me/credentials` | Session | Summaries only — no public keys, no raw credential ids. `store` names the password manager, when known; `opens` is what each does for the person's key (below). |
+| `DELETE` | `/me/credentials/:id` | Session | `404` if not yours. `409` if it is your only passkey, or it opens your key and no other passkey has opened it yet. |
+| `POST` | `/auth/reauth/options` | Session | Confirm it is still you: an assertion offered only your own passkeys. `{ credential }` asks for one of them, by its id on your list. |
 | `POST` | `/auth/reauth/verify` | Session | Body is the WebAuthn assertion. Moves this session's tap time; no new session, and its 14-day end stays. `401` for a passkey that is not yours. |
 
 Challenges are single-use and expire in 5 minutes.
+
+**What a passkey does for the person's key** (ESTI-1). Estiva ID keeps, per
+passkey, a copy of the key locked by that passkey, which it cannot open.
+`opens` is `opened` (its copy has opened in a browser), `ready` (it has a copy
+nothing has opened yet), `once` (no copy; one use makes one) or `never` (Windows
+Hello, a recovery link's passkey, or one that gave no lock when asked). Three
+calls, for Estiva ID's own page only:
+
+| Method | Path | Notes |
+| --- | --- | --- |
+| `POST` | `/me/locked-key` | `{ credential, copy, proof }`: keep a copy the browser made. Replaces one that never opened; one that has stands (`outcome: "kept"`). |
+| `POST` | `/me/key-opened` | `{ credential, proof }`: this passkey's copy opened here. |
+| `POST` | `/me/locked-key/did-not-open` | `{ credential, challenge }`: it did not; one that never has is dropped. |
+
+`proof` is a one-time challenge, given with the passkey ceremony
+(`deviceKey.proof` on a sign-in or confirmation, `proof` on
+`/auth/register/verify`), signed with the person's own key
+(`src/domain/key-proof.ts`). It is not a Nostr event, so nothing can get one
+from `/sign`. A browser that already holds the key says `holdsKey` with its tap
+and is handed nothing.
+
+`KEYS_NOT_OPENED_FOR` (pubkeys, comma-separated) makes Estiva ID behave as if it
+no longer had those people's keys: no hand-over, and `403` with
+`reason: key_not_opened` for anything it would sign or decrypt as them. It is for
+checking that their passkeys open everything by themselves.
 
 **Changing the account needs a recent tap** (AUT-2). More than 15 minutes
 (`REAUTH_SECONDS`) after the session's last passkey tap, these answer `403`

@@ -31,6 +31,7 @@ COPY vite.config.ts ./
 COPY src/domain/scrub-message.ts ./src/domain/scrub-message.ts
 # The signer page (/signer) runs /sign's own rules, imported unchanged.
 COPY src/domain/policy.ts ./src/domain/policy.ts
+COPY src/domain/key-proof.ts ./src/domain/key-proof.ts
 COPY src/nostr/event.ts ./src/nostr/event.ts
 COPY web ./web
 RUN pnpm build:web

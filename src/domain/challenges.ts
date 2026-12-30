@@ -25,6 +25,9 @@ const TTL_SECONDS = 300
  * `reauthentication` again (AUT-2): confirming it is still you moves the tap
  * time of the session you are in, and must neither open one nor be satisfied
  * by a sign-in's challenge.
+ *
+ * `key-proof` is no passkey ceremony (ESTI-1): the person's key signs it, on the
+ * browser that holds the key, for the one passkey it was given with.
  */
 export type Ceremony =
   | 'registration'
@@ -32,6 +35,7 @@ export type Ceremony =
   | 'recovery'
   | 'delegation'
   | 'reauthentication'
+  | 'key-proof'
 
 export async function storeChallenge(input: {
   challenge: string
@@ -39,11 +43,21 @@ export async function storeChallenge(input: {
   userId?: string | undefined
   /** For a registration: whether the passkey it makes may open the key. */
   opensKey?: boolean | undefined
+  /** For a key proof: the passkey it is about. */
+  credentialRowId?: string | undefined
 }): Promise<void> {
   await query(
-    `insert into webauthn_challenges (challenge, ceremony, user_id, expires_at, opens_key)
-     values ($1, $2, $3, now() + make_interval(secs => $4), $5)`,
-    [input.challenge, input.ceremony, input.userId ?? null, TTL_SECONDS, input.opensKey ?? false],
+    `insert into webauthn_challenges (challenge, ceremony, user_id, expires_at, opens_key,
+                                      credential_row_id)
+     values ($1, $2, $3, now() + make_interval(secs => $4), $5, $6)`,
+    [
+      input.challenge,
+      input.ceremony,
+      input.userId ?? null,
+      TTL_SECONDS,
+      input.opensKey ?? false,
+      input.credentialRowId ?? null,
+    ],
   )
 }
 
@@ -54,18 +68,26 @@ export async function storeChallenge(input: {
 export async function consumeChallenge(
   challenge: string,
   ceremony: Ceremony,
-): Promise<{ userId: string | null; opensKey: boolean } | undefined> {
-  const row = await queryOne<{ user_id: string | null; opens_key: boolean }>(
+): Promise<
+  { userId: string | null; opensKey: boolean; credentialRowId: string | null } | undefined
+> {
+  const row = await queryOne<{
+    user_id: string | null
+    opens_key: boolean
+    credential_row_id: string | null
+  }>(
     `update webauthn_challenges
         set consumed_at = now()
       where challenge = $1
         and ceremony = $2
         and consumed_at is null
         and expires_at > now()
-      returning user_id, opens_key`,
+      returning user_id, opens_key, credential_row_id`,
     [challenge, ceremony],
   )
-  return row ? { userId: row.user_id, opensKey: row.opens_key } : undefined
+  return row
+    ? { userId: row.user_id, opensKey: row.opens_key, credentialRowId: row.credential_row_id }
+    : undefined
 }
 
 /** Housekeeping. Expired rows are worthless once consumed or timed out. */

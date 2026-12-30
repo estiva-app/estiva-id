@@ -11,8 +11,10 @@
  *     in the environment.
  */
 import type { PoolClient } from 'pg'
+import { config } from '../config.js'
 import { type Envelope, openEnvelope, sealEnvelope } from '../crypto/envelope.js'
 import { query, queryOne } from '../db/pool.js'
+import { forbidden } from '../errors.js'
 import { generateKeypair } from '../nostr/keys.js'
 import { currentKek, currentKid, resolveKek } from './kek.js'
 
@@ -97,6 +99,10 @@ export async function findSignerByPubkey(pubkey: string): Promise<Signer | undef
   return row ? { userId: row.user_id, userStatus: row.user_status } : undefined
 }
 
+/** Whether Estiva ID refuses to open this key, as if its copy were gone (`KEYS_NOT_OPENED_FOR`). */
+export const keyNotOpened = (pubkey: string): boolean =>
+  config().KEYS_NOT_OPENED_FOR.includes(pubkey)
+
 /**
  * Run `use` with the user's decrypted secret key, then zero it.
  *
@@ -112,6 +118,9 @@ export async function withUserSecretKey<T>(
     [userId],
   )
   if (!row) throw new Error(`No active key for user ${userId}`)
+  if (keyNotOpened(row.pubkey)) {
+    throw forbidden('Estiva ID does not open this key', { reason: 'key_not_opened' })
+  }
 
   const secretKey = openEnvelope({
     envelope: row.envelope,

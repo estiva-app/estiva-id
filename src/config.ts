@@ -54,6 +54,12 @@ const schema = z.object({
    * 2026: no browser holds a key nothing uses). `off` hands nothing over.
    */
   DEVICE_KEYS: z.enum(['off', 'test', 'all']).default('test'),
+  /**
+   * People whose key Estiva ID refuses to open, by pubkey, comma-separated
+   * (ESTI-1): everything that would use its copy is refused for them, as it will
+   * be once the copies are deleted. For checking that nothing needs one.
+   */
+  KEYS_NOT_OPENED_FOR: commaSeparated,
   /** Allowed WebAuthn origins. More than one during a domain migration. */
   RP_ORIGINS: commaSeparated.pipe(z.array(z.string().url()).min(1)),
 

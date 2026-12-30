@@ -8,48 +8,12 @@ import { schnorr } from '@noble/curves/secp256k1'
 import { bytesToHex } from '@noble/hashes/utils'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { type LimitsAnswer, SignerFrame } from './signer/frame'
+import { memoryStore } from './test/memoryStore'
 
 const SAFARI =
   'Mozilla/5.0 (iPhone; CPU iPhone OS 18_2 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.2 Mobile/15E148 Safari/604.1'
 const CHROME =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
-
-/** The frame's IndexedDB: a store that keeps what it is given, until the quit replaces it. */
-function memoryStore() {
-  const data = new Map<string, unknown>()
-  const request = (result: () => unknown) => {
-    const r: { result?: unknown; onsuccess?: () => void } = {}
-    queueMicrotask(() => {
-      r.result = result()
-      r.onsuccess?.()
-    })
-    return r
-  }
-  return {
-    data,
-    open: () => {
-      const opening: { result?: unknown; onsuccess?: () => void } = {}
-      queueMicrotask(() => {
-        opening.result = {
-          transaction: () => {
-            const tx: { objectStore: () => unknown; oncomplete?: () => void } = {
-              objectStore: () => ({
-                get: (key: string) => request(() => data.get(key)),
-                put: (value: unknown, key: string) => request(() => data.set(key, value)),
-                delete: (key: string) => request(() => data.delete(key)),
-              }),
-            }
-            queueMicrotask(() => queueMicrotask(() => queueMicrotask(() => tx.oncomplete?.())))
-            return tx
-          },
-          close: () => {},
-        }
-        opening.onsuccess?.()
-      })
-      return opening
-    },
-  }
-}
 
 /** Estiva ID's side: the copies it keeps, and every request the signer sent. */
 function estivaId() {
