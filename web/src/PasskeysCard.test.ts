@@ -22,24 +22,25 @@ const passkey = (store: string, opens: Credential['opens'], used = true): Creden
   lastUsedAt: used ? '2026-12-23T08:00:00.000Z' : null,
 })
 
-/** Each row as a person reads it, and whether its Revoke can be pressed. */
-function rows(...credentials: Credential[]) {
+/** The card as a person reads it: each row, whether its Revoke can be pressed, and the line under the list. */
+function card(...credentials: Credential[]) {
   const html = renderToStaticMarkup(
     createElement(PasskeysCard, { credentials, person: null, onChange: () => {} }),
   )
-  return [...html.matchAll(/<li>(.*?)<\/li>/g)].map(([, row = '']) => ({
+  const rows = [...html.matchAll(/<li>(.*?)<\/li>/g)].map(([, row = '']) => ({
     text: row.replace(/<[^>]+>/g, ' '),
     canRevoke: !/<button[^>]*disabled[^>]*>Revoke/.test(row),
   }))
+  return { rows, under: /<p class="hint">(.*?)<\/p>/.exec(html)?.[1] }
 }
 
 describe('Your passkeys', () => {
   it('one not ready yet offers Use it now, and one that can’t open the apps only says so', () => {
-    const [phone, spare, hello] = rows(
+    const [phone, spare, hello] = card(
       passkey('iCloud Keychain', 'opened'),
       passkey('1Password', 'once'),
       passkey('Windows Hello', 'never'),
-    )
+    ).rows
     expect(phone?.text).not.toMatch(/Use it|can&#x27;t open/)
     expect(spare?.text).toMatch(/Use it once, so it can open your apps.*Use it now/)
     expect(hello?.text).toMatch(/Signs you in, but can&#x27;t open your apps/)
@@ -47,22 +48,25 @@ describe('Your passkeys', () => {
   })
 
   it('the only one that opens the apps can’t be revoked, the others can', () => {
-    const drawn = rows(
+    const { rows, under } = card(
       passkey('iCloud Keychain', 'opened'),
       passkey('1Password', 'once'),
       passkey('Windows Hello', 'never'),
     )
-    expect(drawn.map(({ canRevoke }) => canRevoke)).toEqual([false, true, true])
+    expect(rows.map(({ canRevoke }) => canRevoke)).toEqual([false, true, true])
+    expect(under).toContain('iCloud Keychain is the only one that opens your apps')
   })
 
   it('a new one that opens the apps has to be used before the old one can go', () => {
     const old = passkey('iCloud Keychain', 'opened')
-    const before = rows(old, passkey('1Password', 'ready', false))
-    expect(before.map(({ canRevoke }) => canRevoke)).toEqual([false, true])
-    expect(before[1]?.text).toMatch(/Use it once before you revoke another.*Use it now/)
+    const before = card(old, passkey('1Password', 'ready', false))
+    expect(before.rows.map(({ canRevoke }) => canRevoke)).toEqual([false, true])
+    expect(before.rows[1]?.text).toContain('Use it now')
+    expect(before.under).toContain('use another that opens your apps')
 
-    const after = rows(old, passkey('1Password', 'opened'))
-    expect(after.map(({ canRevoke }) => canRevoke)).toEqual([true, true])
-    expect(after[1]?.text).not.toContain('Use it')
+    const after = card(old, passkey('1Password', 'opened'))
+    expect(after.rows.map(({ canRevoke }) => canRevoke)).toEqual([true, true])
+    expect(after.rows[1]?.text).not.toContain('Use it')
+    expect(after.under).toBeUndefined()
   })
 })

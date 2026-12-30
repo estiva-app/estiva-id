@@ -16,8 +16,8 @@ import {
   type DeviceKeyAnswer,
   type KeyProof,
   type LockedCopy,
+  holdsKeyOf,
   lockHeldKey,
-  openPubkey,
   prfRequest,
   prfSecret,
   receive as receiveKey,
@@ -572,7 +572,7 @@ export const loginVerify = (assertion: unknown) =>
 
 const copyReports: CopyReports = {
   save: (credential: string, copy: LockedCopy, proof: KeyProof) =>
-    request<{ ok: true }>('/me/locked-key', {
+    request<{ outcome: 'saved' | 'kept' }>('/me/locked-key', {
       method: 'POST',
       body: JSON.stringify({ credential, copy, proof }),
     }),
@@ -639,7 +639,7 @@ export async function tapAndOpenKey<R extends { deviceKey?: DeviceKeyAnswer }>(
   const secret = withLock ? prfSecret(assertion.clientExtensionResults) : undefined
   const canLock = secret !== undefined
   const passkey = assertion.id
-  const holdsKey = person !== undefined && (await openPubkey()) === person
+  const holdsKey = person !== undefined && (await holdsKeyOf(person))
   const gaveNoLock = withLock && !canLock && (await passesLocksOn())
   const result = await verify({
     ...withoutLock(assertion),
@@ -897,7 +897,7 @@ export async function saveNewPasskey(
  * confirmation. True once the key is open here.
  */
 export async function openKeyHere(person: string): Promise<boolean> {
-  if ((await openPubkey()) === person) return true
+  if (await holdsKeyOf(person)) return true
   const options = await reauthOptions(true)
   for (const listener of confirmListeners) listener(true)
   try {

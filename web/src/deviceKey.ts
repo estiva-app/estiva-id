@@ -109,7 +109,12 @@ export interface KeyProof {
 
 /** What the page tells Estiva ID about the copy of a key: see `api.ts`. */
 export interface CopyReports {
-  save: (credential: string, copy: LockedCopy, proof: KeyProof) => Promise<unknown>
+  /** `kept`: the passkey has a copy that has opened the key before, and that one stays. */
+  save: (
+    credential: string,
+    copy: LockedCopy,
+    proof: KeyProof,
+  ) => Promise<{ outcome: 'saved' | 'kept' }>
   /** The stored copy opened: said without waiting, so a sign-in is never held up. */
   opened: (credential: string, proof: KeyProof) => unknown
   didNotOpen: (credential: string, challenge: string) => Promise<unknown>
@@ -208,14 +213,16 @@ async function lockAndSave(
   secretKey: Uint8Array,
   { credential, proof }: Pick<DeviceKeyAnswer, 'credential' | 'proof'>,
   save: CopyReports['save'],
-): Promise<void> {
+): Promise<boolean> {
   const copy = await lock(secret, secretKey, credential)
-  await save(credential, copy, prove(secretKey, proof, credential, { made: copy }))
+  const proven = prove(secretKey, proof, credential, { made: copy })
+  return (await save(credential, copy, proven)).outcome === 'saved'
 }
 
 /**
  * Lock the key this browser already holds to another of the person's passkeys,
- * with no help from Estiva ID (ESTI-1). False when it does not hold theirs.
+ * with no help from Estiva ID (ESTI-1). False when it does not hold theirs, or
+ * Estiva ID kept another copy.
  */
 export async function lockHeldKey(
   secret: Uint8Array,
@@ -227,8 +234,7 @@ export async function lockHeldKey(
   if (!held || held === 'no-answer') return false
   try {
     if (pubkeyOf(held.secretKey) !== signedIn) return false
-    await lockAndSave(secret, held.secretKey, answer, save)
-    return true
+    return await lockAndSave(secret, held.secretKey, answer, save)
   } finally {
     held.secretKey.fill(0)
   }
@@ -701,6 +707,17 @@ export async function openPubkey(): Promise<string | undefined> {
   }
 }
 
+/**
+ * Whether this person's key is open and usable here. A store that does not
+ * answer, or gives back a key this browser can no longer read, holds nothing.
+ */
+export async function holdsKeyOf(person: string): Promise<boolean> {
+  const held = await openSecret()
+  if (!held || held === 'no-answer') return false
+  held.secretKey.fill(0)
+  return held.pubkey === person
+}
+
 /** Whether the key here was kept at or after `when`. A note from the future (the clock was set back) says nothing. */
 async function keptSince(when: number): Promise<boolean> {
   try {
@@ -772,7 +789,7 @@ export async function receive(
     try {
       if (pubkeyOf(secretKey) !== signedIn) throw new Error('The key is not the signed-in person’s')
       await keep(secretKey)
-      tell.opened(credential, prove(secretKey, proof, credential, 'opened'))
+      tell.opened(credential, prove(secretKey, proof, credential, { opened: locked.ciphertext }))
     } finally {
       secretKey.fill(0)
     }

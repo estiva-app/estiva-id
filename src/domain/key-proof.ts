@@ -10,8 +10,8 @@ import { utf8ToBytes } from '@noble/hashes/utils'
 export type KeyProofClaim =
   /** "I made this locked copy." */
   | { made: { pubkey: string; version: number; iv: string; ciphertext: string } }
-  /** "This passkey's stored copy opened here." */
-  | 'opened'
+  /** "This stored copy, by its ciphertext, opened here with its passkey." */
+  | { opened: string }
 
 export function keyProofDigest(
   challenge: string,
@@ -19,8 +19,8 @@ export function keyProofDigest(
   claim: KeyProofClaim,
 ): Uint8Array {
   const said =
-    claim === 'opened'
-      ? ['opened']
+    'opened' in claim
+      ? ['opened', claim.opened]
       : ['made', claim.made.pubkey, claim.made.version, claim.made.iv, claim.made.ciphertext]
   return sha256(utf8ToBytes(['estiva key proof v1', challenge, credential, ...said].join(':')))
 }

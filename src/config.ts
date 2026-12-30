@@ -59,7 +59,9 @@ const schema = z.object({
    * (ESTI-1): everything that would use its copy is refused for them, as it will
    * be once the copies are deleted. For checking that nothing needs one.
    */
-  KEYS_NOT_OPENED_FOR: commaSeparated,
+  KEYS_NOT_OPENED_FOR: commaSeparated.pipe(
+    z.array(z.string().regex(/^[0-9a-f]{64}$/, 'must be public keys, in lowercase hex')),
+  ),
   /** Allowed WebAuthn origins. More than one during a domain migration. */
   RP_ORIGINS: commaSeparated.pipe(z.array(z.string().url()).min(1)),
 

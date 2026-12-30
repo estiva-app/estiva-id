@@ -21,7 +21,7 @@ import {
   saveNewPasskey,
   tapAndOpenKey,
 } from './api'
-import { openPubkey } from './deviceKey'
+import { holdsKeyOf } from './deviceKey'
 import { ErrorNotice } from './errorReports'
 import { createKeyPasskey, promptClosed, signInAsker } from './passkeyPrompt'
 
@@ -59,9 +59,11 @@ export const SAVED = {
   useIt: 'Saved. Now use it to open your apps.',
 }
 const NOT_SAVED = "Couldn't save the passkey. Try again."
+const NOT_OPENED = "Couldn't open your apps. Try again."
 const ALREADY_THERE = 'You already have a passkey there. Choose another.'
 
-export const passkeyName = ({ nickname, store }: Credential) => nickname ?? store ?? 'Passkey'
+const knownName = ({ nickname, store }: Credential) => nickname ?? store
+export const passkeyName = (credential: Credential) => knownName(credential) ?? 'Passkey'
 
 const opensApps = ({ opens }: Credential) => opens === 'ready' || opens === 'opened'
 
@@ -71,16 +73,16 @@ const opensApps = ({ opens }: Credential) => opens === 'ready' || opens === 'ope
  * (Miky, 30 Dec 2026, ESTI-1). The server refuses it too.
  */
 export function passkeyRow(credential: Credential, all: Credential[]) {
+  const { opens } = credential
   const opened = all.filter((c) => c.opens === 'opened')
   const several = all.filter(opensApps).length > 1
   const keep = opensApps(credential) && !opened.some((c) => c !== credential)
-  const once = credential.lastUsedAt ? 'once more' : 'once'
-  const said = {
-    once: 'Use it once, so it can open your apps',
-    never: "Signs you in, but can't open your apps",
-    ready: several && opened.length < 2 ? `Use it ${once} before you revoke another` : null,
-    opened: null,
-  }[credential.opens ?? 'opened']
+  const said =
+    opens === 'once'
+      ? 'Use it once, so it can open your apps'
+      : opens === 'never'
+        ? "Signs you in, but can't open your apps"
+        : null
   const whyKept =
     all.length <= 1
       ? 'This is your only passkey. Add another first.'
@@ -89,13 +91,34 @@ export function passkeyRow(credential: Credential, all: Credential[]) {
           ? 'Use another one that opens your apps first.'
           : 'The only one that opens your apps. Add another first.'
         : undefined
-  return { said, whyKept, use: said !== null && credential.opens !== 'never' }
+  const use = opens === 'once' || (opens === 'ready' && several && opened.length < 2)
+  return { said, whyKept, use }
+}
+
+/** Said under the list when Revoke is off for a reason that can be acted on: once, not on each row. */
+export function whyNotRevoke(all: Credential[]): string | null {
+  const openers = all.filter(opensApps)
+  const [only] = openers
+  if (openers.length > 1) {
+    return openers.filter(({ opens }) => opens === 'opened').length < 2
+      ? 'Before you can revoke one, use another that opens your apps.'
+      : null
+  }
+  if (only) {
+    const name = knownName(only)
+    return name
+      ? `${name} is the only one that opens your apps, so it can't be revoked.`
+      : "Only one passkey opens your apps, so it can't be revoked."
+  }
+  return all.length === 1 ? "This is your only passkey, so it can't be revoked." : null
 }
 
 export function PasskeysCard({ credentials, person, onChange, initialNotice = null }: Props) {
   const [busy, setBusy] = useState<string | null>(null)
   const [notice, setNotice] = useState<Notice>(initialNotice)
   const ask = useRef(signInAsker())
+  /** They closed the prompt that opens the key first: perhaps no passkey that can is at hand. */
+  const goOnWithoutKey = useRef(false)
 
   /**
    * One tap of one passkey, which opens its copy or, with none yet, locks the
@@ -112,40 +135,65 @@ export function PasskeysCard({ credentials, person, onChange, initialNotice = nu
     const now = await listCredentials()
     onChange(now)
     if (opened) setNotice({ tone: 'ok', text: done })
-    else if (canLock) setNotice({ tone: 'error', text: "Couldn't open your key. Try again." })
+    else if (canLock) setNotice({ tone: 'error', text: NOT_OPENED })
     else {
       const never = now.find(({ id }) => id === credential.id)?.opens === 'never'
       setNotice({
         tone: 'warn',
-        text: `${passkeyName(credential)} ${never ? "signs you in, but can't open your apps." : "can't open your apps in this browser."}`,
+        text: `${knownName(credential) ?? 'It'} ${never ? "signs you in, but can't open your apps." : "can't open your apps in this browser."}`,
       })
     }
   }
 
-  /** Whether the key is open on this browser; asks for a passkey that opens it when there is one. */
+  /**
+   * Whether the key is open on this browser; asks for a passkey that opens it
+   * when there is one. Closing that prompt ends the press, and the next press
+   * goes on without the key: a lost phone must not stop them adding another.
+   */
   const keyOpenHere = async () => {
     if (person === null) return false
-    return credentials.some(opensApps) ? openKeyHere(person) : (await openPubkey()) === person
+    if (await holdsKeyOf(person)) return true
+    const goOn = goOnWithoutKey.current || !credentials.some(opensApps)
+    goOnWithoutKey.current = false
+    if (goOn) return false
+    try {
+      return await openKeyHere(person)
+    } catch (error) {
+      goOnWithoutKey.current = promptClosed(error)
+      throw error
+    }
   }
 
-  /** A cancelled prompt brings the buttons back with nothing said: by far the most common outcome here. */
-  async function run(as: string, failed: string, step: () => Promise<void>) {
+  /** What went wrong; a cancelled prompt says nothing: by far the most common outcome here. */
+  const failure =
+    (text: string) =>
+    (error: unknown): Notice =>
+      promptClosed(error)
+        ? null
+        : { tone: 'error', text: error instanceof ApiError ? error.message : text }
+
+  async function run(as: string, failed: (error: unknown) => Notice, step: () => Promise<void>) {
     setBusy(as)
     setNotice(null)
     try {
       await step()
     } catch (error) {
-      if (promptClosed(error)) setNotice(null)
-      else if (error instanceof Error && error.name === 'InvalidStateError')
-        setNotice({ tone: 'error', text: ALREADY_THERE })
-      else setNotice({ tone: 'error', text: error instanceof ApiError ? error.message : failed })
+      setNotice(failed(error))
     } finally {
       setBusy(null)
     }
   }
 
-  const add = () =>
-    run('add', NOT_SAVED, async () => {
+  const add = () => {
+    // Once it is saved, nothing that ends the rest early may take that back:
+    // its row says what is left to do.
+    let isSaved = false
+    const failed = (error: unknown): Notice => {
+      if (isSaved) return { tone: 'ok', text: SAVED.once }
+      const alreadyThere = error instanceof Error && error.name === 'InvalidStateError'
+      return alreadyThere ? { tone: 'error', text: ALREADY_THERE } : failure(NOT_SAVED)(error)
+    }
+    return run('add', failed, async () => {
       // Past 15 minutes from the tap, or with the key not open here, a first
       // sheet comes before the one that saves: say what the second one is for,
       // or it reads as the same question twice (AUT-2).
@@ -161,6 +209,7 @@ export function PasskeysCard({ credentials, person, onChange, initialNotice = nu
 
       const made = await ask.current((withLock) => createKeyPasskey(options, withLock), held)
       const { credential: id } = await saveNewPasskey(made, held ? person : null)
+      isSaved = true
       const now = await listCredentials()
       onChange(now)
       const saved = now.find((credential) => credential.id === id)
@@ -185,11 +234,17 @@ export function PasskeysCard({ credentials, person, onChange, initialNotice = nu
       setNotice({ tone: 'ok', text: SAVED.useIt })
       await tapToOpen(saved, SAVED.ready)
     })
+  }
 
   const use = (credential: Credential) =>
-    run(credential.id, "Couldn't open your key. Try again.", async () => {
+    run(credential.id, failure(NOT_OPENED), async () => {
       if (credential.opens === 'once') await keyOpenHere()
-      await tapToOpen(credential, `${passkeyName(credential)} now opens your apps.`)
+      await tapToOpen(
+        credential,
+        credential.opens === 'ready'
+          ? 'Done. You can revoke another one now.'
+          : `${knownName(credential) ?? 'It'} now opens your apps.`,
+      )
     })
 
   async function revoke(credential: Credential) {
@@ -225,9 +280,7 @@ export function PasskeysCard({ credentials, person, onChange, initialNotice = nu
     }
   }
 
-  const openers = credentials.filter(opensApps)
-  const opener = openers.length === 1 ? openers[0] : undefined
-  const only = opener ?? (credentials.length === 1 ? credentials[0] : undefined)
+  const cannotRevoke = whyNotRevoke(credentials)
 
   return (
     <section className="card">
@@ -279,13 +332,7 @@ export function PasskeysCard({ credentials, person, onChange, initialNotice = nu
         })}
       </ul>
 
-      {only && (
-        <p className="hint">
-          {opener
-            ? `${passkeyName(only)} is the only one that opens your apps, so it can't be revoked.`
-            : "This is your only passkey, so it can't be revoked."}
-        </p>
-      )}
+      {cannotRevoke && <p className="hint">{cannotRevoke}</p>}
 
       <div className="row" style={{ marginTop: '1rem' }}>
         <button type="button" className="primary" onClick={add} disabled={busy !== null}>

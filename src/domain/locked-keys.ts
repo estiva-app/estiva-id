@@ -171,6 +171,11 @@ export async function saveLockedCopy(
       'update webauthn_credentials set key_opened_at = null, gave_no_lock_at = null where id = $1',
       [credentialRowId],
     )
+    // A tap given the copy from before this one says nothing about this one.
+    await client.query(
+      "delete from webauthn_challenges where ceremony = 'key-proof' and credential_row_id = $1",
+      [credentialRowId],
+    )
     return true
   })
   if (saved) return 'saved'
@@ -178,19 +183,24 @@ export async function saveLockedCopy(
   return existing ? 'kept' : 'refused'
 }
 
-/** A tap of this passkey opened its stored copy in a browser, which proves it with the key. */
+/**
+ * A tap of this passkey opened its stored copy in a browser, which proves it
+ * with the key. The proof names the copy, so one stored since is not counted.
+ */
 export async function recordKeyOpened(
   userId: string,
   credentialRowId: string,
   proof: KeyProof,
 ): Promise<boolean> {
-  if (!(await keyProven(userId, credentialRowId, proof, 'opened'))) return false
+  const copy = await findLockedCopy(userId, credentialRowId)
+  if (!copy) return false
+  if (!(await keyProven(userId, credentialRowId, proof, { opened: copy.ciphertext }))) return false
   const result = await query(
     `update webauthn_credentials c set key_opened_at = now(), gave_no_lock_at = null
        from locked_keys l join user_keys k on k.user_id = l.user_id and k.pubkey = l.pubkey
       where c.id = $2 and c.user_id = $1 and c.revoked_at is null
-        and l.credential_row_id = c.id and k.status = 'active'`,
-    [userId, credentialRowId],
+        and l.credential_row_id = c.id and k.status = 'active' and l.ciphertext = $3`,
+    [userId, credentialRowId, fromB64u(copy.ciphertext)],
   )
   return (result.rowCount ?? 0) > 0
 }

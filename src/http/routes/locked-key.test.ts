@@ -109,7 +109,8 @@ async function keepCopy(userId: string, tap: Tap, copy: Copy) {
 
 /** The browser of `userId` says the stored copy opened. */
 async function sayOpened(userId: string, tap: Tap) {
-  const proof = await proofBy(userId, tap, 'opened')
+  const opened = tap.body.deviceKey?.locked?.ciphertext ?? ''
+  const proof = await proofBy(userId, tap, { opened })
   return post('/me/key-opened', { credential: tap.body.deviceKey?.credential, proof }, tap.cookie)
 }
 
@@ -226,6 +227,20 @@ describe('the locked copy', () => {
     const second = await keepCopy(userId, await signIn(device, true), another(pubkey))
     expect(await second.json()).toMatchObject({ outcome: 'saved' })
     expect((await signIn(device, true)).body.deviceKey?.locked).toEqual(another(pubkey))
+  })
+
+  it('that replaced another is not counted as opened, or dropped, on the word of a tap that got the first', async () => {
+    const { device, pubkey, userId } = await register('ada@example.test')
+    await keepCopy(userId, await signIn(device, true), copyFor(pubkey))
+    const [opening, failing] = [await signIn(device, true), await signIn(device, true)]
+    await keepCopy(userId, await signIn(device, true), another(pubkey))
+
+    expect((await sayOpened(userId, opening)).status).toBe(403)
+    const { credential, proof: challenge } = failing.body.deviceKey ?? {}
+    await post('/me/locked-key/did-not-open', { credential, challenge }, failing.cookie)
+    const now = await signIn(device, true)
+    expect(now.body.deviceKey?.locked).toEqual(another(pubkey))
+    expect(await opens(now.cookie)).toEqual(['ready'])
   })
 
   it('that does not open goes, unless it has opened before', async () => {
@@ -662,6 +677,10 @@ describe('a person whose key Estiva ID is told not to open', () => {
     refuse(ada.pubkey)
     expect((await signIn(ada.device, true)).body.deviceKey?.handOver).toBeUndefined()
     expect((await signIn(bob.device, true)).body.deviceKey?.handOver).toBeDefined()
+  })
+
+  it('has to be named by public key in hex: anything else stops the service, not the check', () => {
+    expect(() => refuse('npub1qa')).toThrow()
   })
 
   it('has nothing signed for them, and their locked copy still opens', async () => {

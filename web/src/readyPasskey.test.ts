@@ -18,7 +18,7 @@ const credential = '7c249c6b-0000-4000-8000-000000000001'
 const proof = 'c'.repeat(43)
 
 /** What Estiva ID is told after a tap. */
-function estivaId() {
+function estivaId(outcome: 'saved' | 'kept' = 'saved') {
   const saved: { copy: LockedCopy; proof: KeyProof }[] = []
   const opened: KeyProof[] = []
   const didNotOpen: string[] = []
@@ -27,8 +27,10 @@ function estivaId() {
     opened,
     didNotOpen,
     tell: {
-      save: async (_credential: string, copy: LockedCopy, by: KeyProof) =>
-        saved.push({ copy, proof: by }),
+      save: async (_credential: string, copy: LockedCopy, by: KeyProof) => {
+        saved.push({ copy, proof: by })
+        return { outcome }
+      },
       opened: (_credential: string, by: KeyProof) => opened.push(by),
       didNotOpen: async (_credential: string, challenge: string) => didNotOpen.push(challenge),
     },
@@ -74,12 +76,23 @@ describe('a tap of a passkey with a copy', () => {
     expect(await receive({ credential, proof, locked }, passkeyLock, person, server.tell)).toBe(
       true,
     )
-    expect(proves(server.opened[0], 'opened')).toBe(true)
+    expect(proves(server.opened[0], { opened: locked.ciphertext })).toBe(true)
     expect(server.saved).toEqual([])
   })
 
   it('that does not open is said, never counted as opened', async () => {
     const server = estivaId()
+    const locked = await lock(new Uint8Array(32), secretKey, credential)
+    await expect(
+      receive({ credential, proof, locked }, passkeyLock, person, server.tell),
+    ).rejects.toThrow()
+    expect(server.didNotOpen).toEqual([proof])
+    expect(server.opened).toEqual([])
+  })
+
+  it('that opened before and now does not is never reported as opening', async () => {
+    await keep(Uint8Array.from(secretKey))
+    const server = estivaId('kept')
     const locked = await lock(new Uint8Array(32), secretKey, credential)
     await expect(
       receive({ credential, proof, locked }, passkeyLock, person, server.tell),

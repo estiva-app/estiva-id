@@ -1059,16 +1059,16 @@ export function authRoutes(): Hono<AppEnv> {
     if (!parsed.success) throw badRequest('Expected { credential, challenge }')
     const { credential, challenge } = parsed.data
     const dropped = await dropUnopenedCopy(userId, credential, challenge)
-    if (dropped) {
-      await recordAudit({
-        actorType: 'user',
-        actorUserId: userId,
-        action: 'key.locked_copy_dropped',
-        outcome: 'success',
-        detail: { credentialRowId: credential },
-        requestId: c.get('requestId'),
-      })
-    }
+    // One that has opened before stays, and is on record as failing: a passkey
+    // may give another lock on another device.
+    await recordAudit({
+      actorType: 'user',
+      actorUserId: userId,
+      action: dropped ? 'key.locked_copy_dropped' : 'key.locked_copy_did_not_open',
+      outcome: dropped ? 'success' : 'error',
+      detail: { credentialRowId: credential },
+      requestId: c.get('requestId'),
+    })
     return c.json({ ok: true, dropped })
   })
 
