@@ -1,7 +1,9 @@
 import type { Meta, StoryObj } from '@storybook/react-vite'
-import { PasskeysCard, REVOKED_NOTICE, signedOutNotice } from './PasskeysCard'
+import { PasskeysCard, REVOKED_NOTICE, SAVED, signedOutNotice } from './PasskeysCard'
 import {
+  PUBKEY,
   credentials,
+  helloCredential,
   phoneCredential,
   platformCredential,
   securityKeyCredential,
@@ -22,7 +24,7 @@ const meta = {
     ...estivaIdParameters,
     layout: 'padded',
   },
-  args: { onChange: () => {} },
+  args: { onChange: () => {}, person: PUBKEY.cath },
 } satisfies Meta<typeof PasskeysCard>
 
 export default meta
@@ -35,7 +37,7 @@ export const Several: Story = {
 
 /** Right after enrolling: one passkey, never yet used to sign in. */
 export const JustEnrolled: Story = {
-  args: { credentials: [{ ...platformCredential, lastUsedAt: null, nickname: null }] },
+  args: { credentials: [{ ...platformCredential, opens: 'ready', lastUsedAt: null }] },
 }
 
 /**
@@ -44,6 +46,22 @@ export const JustEnrolled: Story = {
  */
 export const OnlyOne: Story = {
   args: { credentials: [platformCredential] },
+}
+
+/** Its lock came as it was saved: it opens the apps, and is used once before the old one can go. */
+export const SavedAndReady: Story = {
+  args: {
+    credentials: [platformCredential, { ...phoneCredential, opens: 'ready', lastUsedAt: null }],
+    initialNotice: { tone: 'ok', text: SAVED.ready },
+  },
+}
+
+/** Saved in Windows Hello, which signs in and never opens the apps. */
+export const SavedInWindowsHello: Story = {
+  args: {
+    credentials: [platformCredential, { ...helloCredential, lastUsedAt: null }],
+    initialNotice: { tone: 'warn', text: SAVED.hello },
+  },
 }
 
 /** A hardware key: no nickname, single-device, not backed up, never used. */

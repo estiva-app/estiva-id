@@ -339,6 +339,7 @@ export function App() {
 
       <PasskeysCard
         credentials={credentials}
+        person={me.pubkey}
         onChange={(next) => setState({ ...state, credentials: next })}
       />
 

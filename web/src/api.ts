@@ -8,11 +8,16 @@
 import {
   type PublicKeyCredentialCreationOptionsJSON,
   type PublicKeyCredentialRequestOptionsJSON,
+  type RegistrationResponseJSON,
   startAuthentication,
 } from '@simplewebauthn/browser'
 import {
+  type CopyReports,
   type DeviceKeyAnswer,
+  type KeyProof,
   type LockedCopy,
+  holdsKeyOf,
+  lockHeldKey,
   prfRequest,
   prfSecret,
   receive as receiveKey,
@@ -565,11 +570,43 @@ export const loginVerify = (assertion: unknown) =>
     },
   )
 
-export const saveLockedCopy = (credential: string, copy: LockedCopy) =>
-  request<{ ok: true }>('/me/locked-key', {
-    method: 'POST',
-    body: JSON.stringify({ credential, copy }),
-  })
+const copyReports: CopyReports = {
+  save: (credential: string, copy: LockedCopy, proof: KeyProof) =>
+    request<{ outcome: 'saved' | 'kept' }>('/me/locked-key', {
+      method: 'POST',
+      body: JSON.stringify({ credential, copy, proof }),
+    }),
+  // `keepalive`: a sign-in leaves this page for the app at once.
+  opened: (credential: string, proof: KeyProof) => {
+    openedSaid = request<{ ok: true }>('/me/key-opened', {
+      method: 'POST',
+      keepalive: true,
+      body: JSON.stringify({ credential, proof }),
+    }).catch(reportKeyFailure)
+  },
+  didNotOpen: (credential: string, challenge: string) =>
+    request<{ ok: true }>('/me/locked-key/did-not-open', {
+      method: 'POST',
+      body: JSON.stringify({ credential, challenge }),
+    }),
+}
+
+/** The last tap's word that it opened the key: waited for before the passkeys are listed again. */
+let openedSaid: Promise<unknown> = Promise.resolve()
+
+/** Whether this browser can pass on a passkey's lock at all; when it can't, a passkey is not blamed for it. */
+async function passesLocksOn(): Promise<boolean> {
+  try {
+    const can = (
+      PublicKeyCredential as unknown as {
+        getClientCapabilities?: () => Promise<Record<string, boolean>>
+      }
+    ).getClientCapabilities
+    return !can || (await can.call(PublicKeyCredential))['extension:prf'] !== false
+  } catch {
+    return true
+  }
+}
 
 /**
  * One passkey tap that also opens the key on this browser (7c249c6b): asks the
@@ -580,13 +617,15 @@ export const saveLockedCopy = (credential: string, copy: LockedCopy) =>
  * iPhone it also lets the apps open with this one tap (PEEKS-24).
  *
  * `canLock`: whether the passkey gave its lock. False when it was not asked.
- * `passkey`: which one answered.
+ * `passkey`: which one answered. `person`: whose key may already be open here;
+ * then nothing is handed over, and the passkey locks that one (ESTI-1).
  */
 export async function tapAndOpenKey<R extends { deviceKey?: DeviceKeyAnswer }>(
   options: TapOptions,
   withLock: boolean,
   verify: (body: unknown) => Promise<R>,
   signedIn: (result: R) => string | Promise<string>,
+  person?: string,
 ): Promise<{ result: R; opened: boolean; canLock: boolean; passkey: string }> {
   const { deviceKeys: _mode, ...optionsJSON } = options
   const assertion = await startAuthentication({
@@ -600,12 +639,19 @@ export async function tapAndOpenKey<R extends { deviceKey?: DeviceKeyAnswer }>(
   const secret = withLock ? prfSecret(assertion.clientExtensionResults) : undefined
   const canLock = secret !== undefined
   const passkey = assertion.id
-  const result = await verify({ ...withoutLock(assertion), canLock })
+  const holdsKey = person !== undefined && (await holdsKeyOf(person))
+  const gaveNoLock = withLock && !canLock && (await passesLocksOn())
+  const result = await verify({
+    ...withoutLock(assertion),
+    canLock,
+    ...(holdsKey ? { holdsKey } : {}),
+    ...(gaveNoLock ? { gaveNoLock } : {}),
+  })
   if (!secret || !result.deviceKey) return { result, opened: false, canLock, passkey }
   try {
-    await receiveKey(result.deviceKey, secret, await signedIn(result), saveLockedCopy)
-    await rememberPhone()
-    return { result, opened: true, canLock, passkey }
+    const opened = await receiveKey(result.deviceKey, secret, await signedIn(result), copyReports)
+    if (opened && !holdsKey) await rememberPhone()
+    return { result, opened, canLock, passkey }
   } catch (error) {
     reportKeyFailure(error)
     return { result, opened: false, canLock, passkey }
@@ -614,11 +660,14 @@ export async function tapAndOpenKey<R extends { deviceKey?: DeviceKeyAnswer }>(
   }
 }
 
-/** `openKey`: for a tap that opens the key, so passkeys that can't lock are left out (PEEKS-16). */
-export const reauthOptions = (openKey = false) =>
+/**
+ * `openKey`: for a tap that opens the key, so passkeys that can't lock are left
+ * out (PEEKS-16). `credential`: for one passkey, by its id on their list.
+ */
+export const reauthOptions = (openKey = false, credential?: string) =>
   request<TapOptions>('/auth/reauth/options', {
     method: 'POST',
-    ...(openKey ? { body: JSON.stringify({ openKey }) } : {}),
+    ...(openKey || credential ? { body: JSON.stringify({ openKey, credential }) } : {}),
   })
 
 export const reauthVerify = (assertion: unknown) =>
@@ -782,6 +831,10 @@ export const listSecurityEvents = () =>
 export interface Credential {
   id: string
   nickname: string | null
+  /** The password manager it is kept in, when its maker is known. On your own list only. */
+  store?: string | null
+  /** What it does for your key (`whatPasskeysOpen` on the server), on your own list only. */
+  opens?: 'opened' | 'ready' | 'once' | 'never'
   deviceType: string | null
   backedUp: boolean
   transports: string[]
@@ -793,18 +846,66 @@ export interface Credential {
   signedInWith?: boolean
 }
 
-export const listCredentials = () =>
-  request<{ credentials: Credential[] }>('/me/credentials').then((r) => r.credentials)
+export const listCredentials = async () => {
+  await openedSaid
+  return (await request<{ credentials: Credential[] }>('/me/credentials')).credentials
+}
 
 export const enrolCredentialOptions = () =>
   request<PublicKeyCredentialCreationOptionsJSON>('/auth/credentials/options', { method: 'POST' })
 
 /** `credential`: the new passkey's id in {@link listCredentials}. */
 export const verifyCredential = (attestation: unknown) =>
-  request<{ verified: boolean; credential: string }>('/auth/register/verify', {
+  request<{ verified: boolean; credential: string; proof?: string }>('/auth/register/verify', {
     method: 'POST',
     body: JSON.stringify(attestation),
   })
+
+/**
+ * Registers a passkey just made and, when it gave its lock as it was saved,
+ * locks the key open on this browser to it there and then (ESTI-1): no second
+ * tap, and nothing asked of Estiva ID's copy. The lock never leaves the page.
+ */
+export async function saveNewPasskey(
+  made: RegistrationResponseJSON,
+  person: string | null,
+): Promise<{ credential: string; ready: boolean }> {
+  const secret = prfSecret(made.clientExtensionResults)
+  const { prf } = made.clientExtensionResults as { prf?: { enabled?: boolean } }
+  try {
+    const gaveNoLock = !secret && prf?.enabled === false && (await passesLocksOn())
+    const { credential, proof } = await verifyCredential({
+      ...withoutLock(made),
+      ...(gaveNoLock ? { gaveNoLock } : {}),
+    })
+    if (!secret || !proof || !person) return { credential, ready: false }
+    const ready = await lockHeldKey(secret, { credential, proof }, person, copyReports.save).catch(
+      (error) => {
+        reportKeyFailure(error)
+        return false
+      },
+    )
+    return { credential, ready }
+  } finally {
+    secret?.fill(0)
+  }
+}
+
+/**
+ * Opens the person's key on this browser with a passkey that can, before one is
+ * made ready here. The page says why the prompt appeared, as for any other
+ * confirmation. True once the key is open here.
+ */
+export async function openKeyHere(person: string): Promise<boolean> {
+  if (await holdsKeyOf(person)) return true
+  const options = await reauthOptions(true)
+  for (const listener of confirmListeners) listener(true)
+  try {
+    return (await tapAndOpenKey(options, true, reauthVerify, () => person)).opened
+  } finally {
+    for (const listener of confirmListeners) listener(false)
+  }
+}
 
 export const revokeCredential = (id: string) =>
   request<{ ok: true }>(`/me/credentials/${encodeURIComponent(id)}`, { method: 'DELETE' })

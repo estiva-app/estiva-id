@@ -12,6 +12,7 @@
  */
 import { isoBase64URL } from '@simplewebauthn/server/helpers'
 import { query, queryOne, withTransaction } from '../db/pool.js'
+import { passkeyStore } from './passkey-stores.js'
 
 export interface StoredCredential {
   id: string
@@ -109,6 +110,8 @@ export async function listActiveCredentials(userId: string): Promise<StoredCrede
 export interface CredentialSummary {
   id: string
   nickname: string | null
+  /** The password manager it is kept in, when its maker is known. */
+  store: string | null
   deviceType: string | null
   backedUp: boolean
   transports: string[]
@@ -121,13 +124,14 @@ export async function listCredentialSummaries(userId: string): Promise<Credentia
   const result = await query<{
     id: string
     nickname: string | null
+    aaguid: string | null
     device_type: string | null
     backed_up: boolean
     transports: string[]
     created_at: Date
     last_used_at: Date | null
   }>(
-    `select id, nickname, device_type, backed_up, transports, created_at, last_used_at
+    `select id, nickname, aaguid, device_type, backed_up, transports, created_at, last_used_at
        from webauthn_credentials
       where user_id = $1 and revoked_at is null
       order by created_at`,
@@ -136,6 +140,7 @@ export async function listCredentialSummaries(userId: string): Promise<Credentia
   return result.rows.map((row) => ({
     id: row.id,
     nickname: row.nickname,
+    store: passkeyStore(row.aaguid),
     deviceType: row.device_type,
     backedUp: row.backed_up,
     transports: row.transports,
@@ -175,22 +180,33 @@ export async function ownsActiveCredential(
  *
  * Scoped by `user_id` in the WHERE clause, so a caller cannot revoke someone
  * else's passkey by guessing an id.
+ *
+ * `only-opener`: it opens the person's key, and no other passkey has done so
+ * yet. Without Estiva ID's copy, revoking it could lose the key for good
+ * (Miky, 30 Dec 2026, ESTI-1).
  */
 export async function revokeCredential(
   userId: string,
   credentialRowId: string,
-): Promise<'revoked' | 'last' | 'gone'> {
+): Promise<'revoked' | 'last' | 'only-opener' | 'gone'> {
   // One transaction holding the person's active passkeys: two removals sent
   // at once cannot each see the other's passkey still there and leave none.
   return withTransaction(async (client) => {
-    const active = await client.query<{ id: string }>(
-      `select id from webauthn_credentials
-        where user_id = $1 and revoked_at is null
-        for update`,
+    const active = await client.query<{ id: string; ready: boolean; opened: boolean }>(
+      `select c.id, l.credential_row_id is not null as ready,
+              l.credential_row_id is not null and c.key_opened_at is not null as opened
+         from webauthn_credentials c
+         left join locked_keys l on l.credential_row_id = c.id
+              and l.pubkey = (select pubkey from user_keys where user_id = $1 and status = 'active')
+        where c.user_id = $1 and c.revoked_at is null
+        for update of c`,
       [userId],
     )
-    if (!active.rows.some((row) => row.id === credentialRowId)) return 'gone'
+    const target = active.rows.find((row) => row.id === credentialRowId)
+    if (!target) return 'gone'
     if (active.rows.length <= 1) return 'last'
+    const anotherOpens = active.rows.some((row) => row.opened && row.id !== credentialRowId)
+    if (target.ready && !anotherOpens) return 'only-opener'
     await client.query(
       `update webauthn_credentials set revoked_at = now()
         where id = $1 and user_id = $2 and revoked_at is null`,

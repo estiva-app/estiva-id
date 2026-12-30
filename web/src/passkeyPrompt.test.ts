@@ -97,4 +97,19 @@ describe('making a passkey', () => {
     // `prf: {}` exactly: with `eval`, Windows Hello could refuse to save at all.
     expect(create.mock.calls[0]?.[0].publicKey?.extensions).toEqual({ credProps: true, prf: {} })
   })
+
+  it('with the key open here, asks for the lock as it saves, and on Windows saves without it when that is refused', async () => {
+    const asked: unknown[] = []
+    const create = vi.fn(async (request: CredentialCreationOptions) => {
+      asked.push(request.publicKey?.extensions)
+      throw new DOMException('closed', 'NotAllowedError')
+    })
+    vi.stubGlobal('PublicKeyCredential', class {})
+    vi.stubGlobal('navigator', { userAgent: WINDOWS, credentials: { create } })
+    await signInAsker()((withLock) => createKeyPasskey(options, withLock), true).catch(() => {})
+    expect(asked).toEqual([
+      { credProps: true, prf: { eval: { first: expect.any(Uint8Array) } } },
+      { credProps: true, prf: {} },
+    ])
+  })
 })

@@ -535,12 +535,15 @@ describe('POST /timing', () => {
       const user = await createUserWithKey({ email: `many-${i}@example.test` })
       tokens.push((await issueToken({ pubkey: user.pubkey, clientId: 'estiva-ship' })).token)
     }
-    for (const token of tokens)
-      for (let i = 0; i < 250; i++) expect((await send(token, timing())).status).toBe(202)
+    // Each person's together: one after another, a busy machine ran past the time limit (ESTI-1).
+    for (const token of tokens) {
+      const sent = await Promise.all(Array.from({ length: 250 }, () => send(token, timing())))
+      expect(sent.filter(({ status }) => status === 202)).toHaveLength(250)
+    }
     const ada = await send(personToken, timing())
     expect(ada.status).toBe(429)
     expect(sentry).toHaveBeenCalledTimes(1000)
-    // A thousand requests through the whole route, one after another: about 4 s alone, more on a busy runner.
+    // A thousand requests through the whole route: more than the usual limit on a busy runner.
   }, 15_000)
 
   it('counts timings apart from error reports, so a day of opens never crowds out a crash', async () => {

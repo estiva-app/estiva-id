@@ -1,7 +1,7 @@
 import { schnorr } from '@noble/curves/secp256k1'
 import { bytesToHex } from '@noble/hashes/utils'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { lock, onKeyTrouble, open, openSecret, withoutLock } from './deviceKey'
+import { holdsKeyOf, lock, onKeyTrouble, open, openSecret, withoutLock } from './deviceKey'
 
 const secretKey = schnorr.utils.randomPrivateKey()
 const passkeyLock = crypto.getRandomValues(new Uint8Array(32))
@@ -63,6 +63,14 @@ describe('the key kept on this browser, when its store will not open', () => {
     await vi.advanceTimersByTimeAsync(10_000)
     expect(await reading).toBe('no-answer')
     expect(troubles).toEqual([])
+  })
+
+  it('is taken as not open here when the store stays silent, so adding a passkey goes on', async () => {
+    vi.useFakeTimers()
+    vi.stubGlobal('indexedDB', { open: () => ({}) })
+    const held = holdsKeyOf(bytesToHex(schnorr.getPublicKey(secretKey)))
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(await held).toBe(false)
   })
 
   it('tells the app the store would not open (after one retry), never that no key was kept', async () => {

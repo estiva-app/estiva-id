@@ -12,6 +12,7 @@
 import { schnorr } from '@noble/curves/secp256k1'
 import { sha256 } from '@noble/hashes/sha256'
 import { bytesToHex, hexToBytes, utf8ToBytes } from '@noble/hashes/utils'
+import { type KeyProofClaim, keyProofDigest } from '../../src/domain/key-proof'
 
 /** The lock format; the server refuses any other. */
 export const LOCK_VERSION = 1
@@ -87,10 +88,37 @@ export interface LockedCopy {
   ciphertext: string
 }
 
-/** What `/auth/login/verify` and `/auth/reauth/verify` add for a tap that carried the lock. */
-export type DeviceKeyAnswer =
-  | { credential: string; locked: LockedCopy }
-  | { credential: string; handOver: { secretKey: string; pubkey: string } }
+/**
+ * What `/auth/login/verify` and `/auth/reauth/verify` add for a tap that carried
+ * the lock. `proof`: a one-time challenge for the opened key to sign (ESTI-1).
+ * With neither a copy nor the key, only a browser that holds the key can lock it
+ * for this passkey.
+ */
+export interface DeviceKeyAnswer {
+  credential: string
+  proof: string
+  locked?: LockedCopy
+  handOver?: { secretKey: string; pubkey: string }
+}
+
+/** The challenge a {@link DeviceKeyAnswer} gave, signed with the person's key. */
+export interface KeyProof {
+  challenge: string
+  signature: string
+}
+
+/** What the page tells Estiva ID about the copy of a key: see `api.ts`. */
+export interface CopyReports {
+  /** `kept`: the passkey has a copy that has opened the key before, and that one stays. */
+  save: (
+    credential: string,
+    copy: LockedCopy,
+    proof: KeyProof,
+  ) => Promise<{ outcome: 'saved' | 'kept' }>
+  /** The stored copy opened: said without waiting, so a sign-in is never held up. */
+  opened: (credential: string, proof: KeyProof) => unknown
+  didNotOpen: (credential: string, challenge: string) => Promise<unknown>
+}
 
 /** The extension that asks a passkey for its lock. */
 export const prfRequest = () => ({ prf: { eval: { first: SALT } } })
@@ -168,6 +196,48 @@ export async function open(
   )
   if (pubkeyOf(plain) !== copy.pubkey) throw new Error('The locked copy holds another key')
   return plain
+}
+
+const prove = (
+  secretKey: Uint8Array,
+  challenge: string,
+  credential: string,
+  claim: KeyProofClaim,
+): KeyProof => ({
+  challenge,
+  signature: bytesToHex(schnorr.sign(keyProofDigest(challenge, credential, claim), secretKey)),
+})
+
+async function lockAndSave(
+  secret: Uint8Array,
+  secretKey: Uint8Array,
+  { credential, proof }: Pick<DeviceKeyAnswer, 'credential' | 'proof'>,
+  save: CopyReports['save'],
+): Promise<boolean> {
+  const copy = await lock(secret, secretKey, credential)
+  const proven = prove(secretKey, proof, credential, { made: copy })
+  return (await save(credential, copy, proven)).outcome === 'saved'
+}
+
+/**
+ * Lock the key this browser already holds to another of the person's passkeys,
+ * with no help from Estiva ID (ESTI-1). False when it does not hold theirs, or
+ * Estiva ID kept another copy.
+ */
+export async function lockHeldKey(
+  secret: Uint8Array,
+  answer: Pick<DeviceKeyAnswer, 'credential' | 'proof'>,
+  signedIn: string,
+  save: CopyReports['save'],
+): Promise<boolean> {
+  const held = await openSecret()
+  if (!held || held === 'no-answer') return false
+  try {
+    if (pubkeyOf(held.secretKey) !== signedIn) return false
+    return await lockAndSave(secret, held.secretKey, answer, save)
+  } finally {
+    held.secretKey.fill(0)
+  }
 }
 
 // --- Kept on this browser -----------------------------------------------------
@@ -637,6 +707,17 @@ export async function openPubkey(): Promise<string | undefined> {
   }
 }
 
+/**
+ * Whether this person's key is open and usable here. A store that does not
+ * answer, or gives back a key this browser can no longer read, holds nothing.
+ */
+export async function holdsKeyOf(person: string): Promise<boolean> {
+  const held = await openSecret()
+  if (!held || held === 'no-answer') return false
+  held.secretKey.fill(0)
+  return held.pubkey === person
+}
+
 /** Whether the key here was kept at or after `when`. A note from the future (the clock was set back) says nothing. */
 async function keptSince(when: number): Promise<boolean> {
   try {
@@ -684,34 +765,47 @@ export function asksForLock(mode: string | undefined): boolean {
 
 /**
  * Act on what the server answered a tap that carried the lock: open the locked
- * copy, or lock the handed-over key and give Estiva ID the copy. Either way the
- * key is kept here only if it is the signed-in person's.
+ * copy, or lock the key (the one handed over, or the one held here) and give
+ * Estiva ID the copy. The key is kept here only if it is the signed-in person's.
+ * False when there is no key to open or lock. A stored copy that does not open
+ * with this passkey's lock is said, so the passkey can be made ready again.
  */
 export async function receive(
   answer: DeviceKeyAnswer,
   secret: Uint8Array,
   signedIn: string,
-  saveCopy: (credential: string, copy: LockedCopy) => Promise<unknown>,
-): Promise<void> {
-  if ('locked' in answer) {
-    const secretKey = await open(secret, answer.locked, answer.credential)
+  tell: CopyReports,
+): Promise<boolean> {
+  const { credential, proof, locked, handOver } = answer
+  if (locked) {
+    let secretKey: Uint8Array
+    try {
+      secretKey = await open(secret, locked, credential)
+    } catch (error) {
+      if (await lockHeldKey(secret, answer, signedIn, tell.save).catch(() => false)) return true
+      await tell.didNotOpen(credential, proof).catch(() => undefined)
+      throw error
+    }
     try {
       if (pubkeyOf(secretKey) !== signedIn) throw new Error('The key is not the signed-in person’s')
       await keep(secretKey)
+      tell.opened(credential, prove(secretKey, proof, credential, { opened: locked.ciphertext }))
     } finally {
       secretKey.fill(0)
     }
-    return
+    return true
   }
-  const secretKey = hexToBytes(answer.handOver.secretKey)
+  if (!handOver) return lockHeldKey(secret, answer, signedIn, tell.save)
+  const secretKey = hexToBytes(handOver.secretKey)
   try {
     const pubkey = pubkeyOf(secretKey)
-    if (pubkey !== answer.handOver.pubkey || pubkey !== signedIn) {
+    if (pubkey !== handOver.pubkey || pubkey !== signedIn) {
       throw new Error('The key handed over is not the signed-in person’s')
     }
     await keep(secretKey)
-    await saveCopy(answer.credential, await lock(secret, secretKey, answer.credential))
+    await lockAndSave(secret, secretKey, answer, tell.save)
   } finally {
     secretKey.fill(0)
   }
+  return true
 }

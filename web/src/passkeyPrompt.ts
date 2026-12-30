@@ -7,12 +7,14 @@
  * Windows a sign-in whose prompt closed asks once more by itself, without the
  * lock (Miky, 22 Dec 2026): Windows Hello then signs the person in, and the
  * unlock page shows the card for a passkey that can't lock. Someone who did
- * cancel has one more prompt to dismiss.
+ * cancel has one more prompt to dismiss. Saving a passkey does the same (Miky,
+ * 30 Dec 2026, ESTI-1).
  */
 import {
   type PublicKeyCredentialCreationOptionsJSON,
   startRegistration,
 } from '@simplewebauthn/browser'
+import { prfRequest } from './deviceKey'
 
 /**
  * Asks for a passkey that can lock the person's key (PEEKS-17). Some places,
@@ -20,9 +22,16 @@ import {
  * it, the passkey signs in and never opens the apps. This asks only that it be
  * able to lock, never for the lock itself, which Windows Hello refuses. Not for
  * a recovery link's passkey, which may not open the key.
+ *
+ * `withLock` asks for the lock too, to lock the key open here as the passkey is
+ * saved (ESTI-1): only through {@link signInAsker}, which asks again without it
+ * when Windows Hello refuses.
  */
-export const createKeyPasskey = (options: PublicKeyCredentialCreationOptionsJSON) => {
-  const extensions = { ...options.extensions, prf: {} }
+export const createKeyPasskey = (
+  options: PublicKeyCredentialCreationOptionsJSON,
+  withLock = false,
+) => {
+  const extensions = { ...options.extensions, ...(withLock ? prfRequest() : { prf: {} }) }
   return startRegistration({ optionsJSON: { ...options, extensions } })
 }
 
@@ -34,8 +43,8 @@ export const promptClosed = (error: unknown): boolean =>
 const isWindows = () => /Windows/.test(navigator.userAgent)
 
 /**
- * Asks for a sign-in tap, and on Windows once more without the lock when the
- * first prompt closed. When that second one closes too, the next press asks
+ * Asks for a sign-in tap (or a passkey being saved), and on Windows once more
+ * without the lock when the first prompt closed. When that second one closes too, the next press asks
  * without the lock from the start: a browser that refuses a prompt nobody
  * clicked for would otherwise never let Windows Hello through.
  */

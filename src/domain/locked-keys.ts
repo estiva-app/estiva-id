@@ -14,10 +14,15 @@
  * `/auth/reauth/verify`), so a cookie or a bot's delegated session alone can
  * never reach it.
  */
+import { randomBytes } from 'node:crypto'
+import { schnorr } from '@noble/curves/secp256k1'
 import { bytesToHex } from '@noble/hashes/utils'
 import { config } from '../config.js'
-import { query, queryOne } from '../db/pool.js'
-import { withUserSecretKey } from './keys.js'
+import { query, queryOne, withTransaction } from '../db/pool.js'
+import { consumeChallenge, storeChallenge } from './challenges.js'
+import { type KeyProofClaim, keyProofDigest } from './key-proof.js'
+import { getActivePubkey, keyNotOpened, withUserSecretKey } from './keys.js'
+import { WINDOWS_HELLO } from './passkey-stores.js'
 
 /** The browser's lock format; bumped when the derivation or the AAD changes. */
 export const LOCKED_KEY_VERSION = 1
@@ -79,64 +84,184 @@ export async function findLockedCopy(
 }
 
 /**
- * Keep a locked copy the browser made. The first copy for a passkey stands:
- * a second one for the same passkey is ignored, so nothing can swap a good copy
- * for a bad one. Refused for a passkey that may not open the key, for another
- * person's passkey, and for a key that is not the person's active one.
+ * A one-time challenge for the browser that made this passkey ceremony to sign
+ * with the person's key (ESTI-1), so Estiva ID knows it holds the key without
+ * having handed it over. Nothing for a passkey that may not open the key.
+ */
+export async function askKeyProof(
+  userId: string,
+  credentialRowId: string,
+): Promise<string | undefined> {
+  if (!(await deviceKeysFor(userId)) || !(await credentialOpensKey(credentialRowId))) {
+    return undefined
+  }
+  const challenge = randomBytes(32).toString('base64url')
+  await storeChallenge({ challenge, ceremony: 'key-proof', userId, credentialRowId })
+  return challenge
+}
+
+export interface KeyProof {
+  challenge: string
+  /** hex: the person's key over {@link keyProofDigest} */
+  signature: string
+}
+
+async function keyProven(
+  userId: string,
+  credentialRowId: string,
+  proof: KeyProof,
+  claim: KeyProofClaim,
+): Promise<boolean> {
+  const claimed = await consumeChallenge(proof.challenge, 'key-proof')
+  if (claimed?.userId !== userId || claimed.credentialRowId !== credentialRowId) return false
+  const pubkey = await getActivePubkey(userId)
+  if (!pubkey) return false
+  try {
+    return schnorr.verify(
+      proof.signature,
+      keyProofDigest(proof.challenge, credentialRowId, claim),
+      pubkey,
+    )
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Keep a locked copy the browser made. Only from a browser that proves it holds
+ * the person's key: anything else could plant a copy nobody can open. A copy
+ * that has opened the key stands, so nothing can swap a good copy for a bad
+ * one; one that never has is provisional, and a new one replaces it. Refused
+ * for a passkey that may not open the key, for another person's passkey, and
+ * for a key that is not the person's active one.
  */
 export async function saveLockedCopy(
   userId: string,
-  sessionId: string,
   credentialRowId: string,
   copy: LockedCopy,
+  proof: KeyProof,
 ): Promise<'saved' | 'kept' | 'refused'> {
   if (copy.version !== LOCKED_KEY_VERSION) return 'refused'
-  // Only the browser that was just handed the key for this passkey, in this
-  // session, may keep a copy: anything else could plant a copy nobody can open
-  // and stop the passkey ever being handed the key. A copy of a key the person
-  // no longer holds is replaced; a copy of the current one stands.
-  const result = await query(
-    `insert into locked_keys (credential_row_id, user_id, pubkey, version, iv, ciphertext)
-     select c.id, c.user_id, $3, $4, $5, $6
-       from webauthn_credentials c
-       join user_keys k on k.user_id = c.user_id and k.pubkey = $3 and k.status = 'active'
-      where c.id = $2 and c.user_id = $1 and c.revoked_at is null and c.opens_key
-        and exists (
-          select 1 from audit_events a
-           where a.actor_user_id = $1
-             and a.action = 'key.handed_over' and a.outcome = 'success'
-             and a.detail->>'sessionId' = $7
-             and a.detail->>'credentialRowId' = $2::text
-             and a.occurred_at > now() - interval '15 minutes')
-     on conflict (credential_row_id) do update
-        set pubkey = excluded.pubkey, version = excluded.version, iv = excluded.iv,
-            ciphertext = excluded.ciphertext, created_at = now()
-      where locked_keys.pubkey <> excluded.pubkey`,
-    [
-      userId,
-      credentialRowId,
-      copy.pubkey,
-      copy.version,
-      fromB64u(copy.iv),
-      fromB64u(copy.ciphertext),
-      sessionId,
-    ],
-  )
-  if ((result.rowCount ?? 0) > 0) return 'saved'
+  if (!(await keyProven(userId, credentialRowId, proof, { made: copy }))) return 'refused'
+  const saved = await withTransaction(async (client) => {
+    const result = await client.query(
+      `insert into locked_keys (credential_row_id, user_id, pubkey, version, iv, ciphertext)
+       select c.id, c.user_id, $3, $4, $5, $6
+         from webauthn_credentials c
+         join user_keys k on k.user_id = c.user_id and k.pubkey = $3 and k.status = 'active'
+        where c.id = $2 and c.user_id = $1 and c.revoked_at is null and c.opens_key
+          for update of c
+       on conflict (credential_row_id) do update
+          set pubkey = excluded.pubkey, version = excluded.version, iv = excluded.iv,
+              ciphertext = excluded.ciphertext, created_at = now()
+        where locked_keys.pubkey <> excluded.pubkey
+           or exists (select 1 from webauthn_credentials c
+                       where c.id = excluded.credential_row_id and c.key_opened_at is null)`,
+      [
+        userId,
+        credentialRowId,
+        copy.pubkey,
+        copy.version,
+        fromB64u(copy.iv),
+        fromB64u(copy.ciphertext),
+      ],
+    )
+    if ((result.rowCount ?? 0) === 0) return false
+    await client.query(
+      'update webauthn_credentials set key_opened_at = null, gave_no_lock_at = null where id = $1',
+      [credentialRowId],
+    )
+    // A tap given the copy from before this one says nothing about this one.
+    await client.query(
+      "delete from webauthn_challenges where ceremony = 'key-proof' and credential_row_id = $1",
+      [credentialRowId],
+    )
+    return true
+  })
+  if (saved) return 'saved'
   const existing = await findLockedCopy(userId, credentialRowId)
   return existing ? 'kept' : 'refused'
 }
 
 /**
- * Windows Hello's maker ids. The one store known not to lock a key: asked for
- * its lock, it fails the whole prompt, which the browser reports as a cancel
- * (measured on Windows 11 in Edge and Chrome, PEEKS-1).
+ * A tap of this passkey opened its stored copy in a browser, which proves it
+ * with the key. The proof names the copy, so one stored since is not counted.
  */
-export const WINDOWS_HELLO = [
-  '08987058-cadc-4b81-b6e1-30de50dcbe96',
-  '9ddd1817-af5a-4672-a2b9-3e3dd95000a9',
-  '6028b017-b1d4-4c02-b4b3-afcdafc96bb2',
-]
+export async function recordKeyOpened(
+  userId: string,
+  credentialRowId: string,
+  proof: KeyProof,
+): Promise<boolean> {
+  const copy = await findLockedCopy(userId, credentialRowId)
+  if (!copy) return false
+  if (!(await keyProven(userId, credentialRowId, proof, { opened: copy.ciphertext }))) return false
+  const result = await query(
+    `update webauthn_credentials c set key_opened_at = now(), gave_no_lock_at = null
+       from locked_keys l join user_keys k on k.user_id = l.user_id and k.pubkey = l.pubkey
+      where c.id = $2 and c.user_id = $1 and c.revoked_at is null
+        and l.credential_row_id = c.id and k.status = 'active' and l.ciphertext = $3`,
+    [userId, credentialRowId, fromB64u(copy.ciphertext)],
+  )
+  return (result.rowCount ?? 0) > 0
+}
+
+/**
+ * The stored copy did not open with this passkey's own lock. One that never
+ * has goes, so the passkey can be made ready again; one that has opened the key
+ * before stays. The challenge from that tap is what allows it, once.
+ */
+export async function dropUnopenedCopy(
+  userId: string,
+  credentialRowId: string,
+  challenge: string,
+): Promise<boolean> {
+  const claimed = await consumeChallenge(challenge, 'key-proof')
+  if (claimed?.userId !== userId || claimed.credentialRowId !== credentialRowId) return false
+  const result = await query(
+    `delete from locked_keys l using webauthn_credentials c
+      where c.id = l.credential_row_id and c.id = $2 and c.user_id = $1
+        and c.key_opened_at is null`,
+    [userId, credentialRowId],
+  )
+  return (result.rowCount ?? 0) > 0
+}
+
+/** Asked for its lock, this passkey answered without one. */
+export async function recordNoLock(credentialRowId: string): Promise<void> {
+  await query('update webauthn_credentials set gave_no_lock_at = now() where id = $1', [
+    credentialRowId,
+  ])
+}
+
+/**
+ * What each of a person's passkeys does for their key, for their own list:
+ *
+ * - `opened`: it has opened the key in a browser.
+ * - `ready`: it has a locked copy that no tap has opened yet.
+ * - `once`: it has none yet; one use of it makes one.
+ * - `never`: it signs them in and can't open the key: kept in Windows Hello,
+ *   made through a recovery link, or it gave no lock when asked for one.
+ */
+export type Opens = 'opened' | 'ready' | 'once' | 'never'
+
+export async function whatPasskeysOpen(userId: string): Promise<Map<string, Opens>> {
+  const result = await query<{ id: string; opens: Opens }>(
+    `select c.id,
+            case when l.credential_row_id is not null and c.key_opened_at is not null then 'opened'
+                 when l.credential_row_id is not null then 'ready'
+                 when not c.opens_key or c.gave_no_lock_at is not null or c.aaguid = any($2)
+                   then 'never'
+                 else 'once' end as opens
+       from webauthn_credentials c
+       left join (select l.credential_row_id
+                    from locked_keys l
+                    join user_keys k on k.user_id = l.user_id and k.pubkey = l.pubkey
+                                    and k.status = 'active') l on l.credential_row_id = c.id
+      where c.user_id = $1 and c.revoked_at is null`,
+    [userId, WINDOWS_HELLO],
+  )
+  return new Map(result.rows.map((row) => [row.id, row.opens]))
+}
 
 /**
  * The person's live passkeys that cannot lock their key (PEEKS-16): the ones
@@ -205,6 +330,8 @@ export async function handOverSecretKey(
 ): Promise<{ secretKey: string; pubkey: string } | undefined> {
   if (!(await credentialOpensKey(credentialRowId))) return undefined
   if (await findLockedCopy(userId, credentialRowId)) return undefined
+  const active = await getActivePubkey(userId)
+  if (!active || keyNotOpened(active)) return undefined
   return withUserSecretKey(userId, (secretKey, pubkey) => ({
     secretKey: bytesToHex(secretKey),
     pubkey,

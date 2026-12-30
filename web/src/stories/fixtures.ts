@@ -70,8 +70,10 @@ const days = (n: number) => new Date(Date.UTC(2026, 7, 18, 9, 30) - n * 86_400_0
 
 /** A platform passkey — the common case, synced and backed up. */
 export const platformCredential: Credential = {
-  id: 'cred_windows_hello',
-  nickname: 'Windows Hello',
+  id: 'cred_platform',
+  nickname: null,
+  store: 'iCloud Keychain',
+  opens: 'opened',
   deviceType: 'multiDevice',
   backedUp: true,
   transports: ['internal', 'hybrid'],
@@ -83,6 +85,8 @@ export const platformCredential: Credential = {
 export const securityKeyCredential: Credential = {
   id: 'cred_yubikey',
   nickname: null,
+  store: null,
+  opens: 'once',
   deviceType: 'singleDevice',
   backedUp: false,
   transports: ['usb', 'nfc'],
@@ -92,11 +96,26 @@ export const securityKeyCredential: Credential = {
 
 export const phoneCredential: Credential = {
   id: 'cred_phone',
-  nickname: 'iPhone',
+  nickname: null,
+  store: 'Google Password Manager',
+  opens: 'opened',
   deviceType: 'multiDevice',
   backedUp: true,
   transports: ['hybrid'],
   createdAt: days(3),
+  lastUsedAt: days(1),
+}
+
+/** Kept in Windows Hello: signs in, and can never open the apps. */
+export const helloCredential: Credential = {
+  id: 'cred_windows_hello',
+  nickname: null,
+  store: 'Windows Hello',
+  opens: 'never',
+  deviceType: 'singleDevice',
+  backedUp: false,
+  transports: ['internal'],
+  createdAt: days(20),
   lastUsedAt: days(1),
 }
 

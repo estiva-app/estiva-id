@@ -69,13 +69,18 @@ import { getActivePubkey } from '../../domain/keys.js'
 import {
   LOCKED_KEY_VERSION,
   type LockedCopy,
+  askKeyProof,
   cannotLock,
   deviceKeysFor,
+  dropUnopenedCopy,
   findLockedCopy,
   firstEnrolment,
   handOverSecretKey,
+  recordKeyOpened,
+  recordNoLock,
   saveLockedCopy,
   sessionOpensKey,
+  whatPasskeysOpen,
 } from '../../domain/locked-keys.js'
 import { publishProfile, saveProfile } from '../../domain/profile.js'
 import {
@@ -246,11 +251,19 @@ export function challengeFromClientData(clientDataJSON: string): string {
  * says the tap carried the passkey's lock; nothing when the passkey may not open
  * the key (recovery) or the key does not open on devices yet (`DEVICE_KEYS`).
  *
+ * With it goes a challenge the browser signs with the opened key (`proof`,
+ * ESTI-1): to keep the copy it makes, or to say this passkey opened the stored
+ * one. A browser that already holds the key (`holdsKey`) is handed nothing: it
+ * locks its own.
+ *
  * why: https://github.com/estiva-app/estiva-docs/blob/main/decisions/a-persons-key-lives-only-on-their-devices-and-a-lost-key-is-replaced-not-restored.md
  */
-type DeviceKeyAnswer =
-  | { credential: string; locked: LockedCopy }
-  | { credential: string; handOver: { secretKey: string; pubkey: string } }
+type DeviceKeyAnswer = { credential: string; proof: string } & (
+  | { locked: LockedCopy }
+  | { handOver: { secretKey: string; pubkey: string } }
+  // Neither: only a browser that holds the key can lock it for this passkey.
+  | object
+)
 
 async function deviceKeyAnswer(
   c: Context<AppEnv>,
@@ -260,12 +273,16 @@ async function deviceKeyAnswer(
   /** The sign-in the key goes to, for the audit row. */
   sessionId: string,
 ): Promise<DeviceKeyAnswer | undefined> {
-  const canLock = (body as { canLock?: unknown } | null)?.canLock === true
-  if (!canLock || !(await deviceKeysFor(userId))) return undefined
+  const said = body as { canLock?: unknown; gaveNoLock?: unknown; holdsKey?: unknown } | null
+  if (said?.gaveNoLock === true) await recordNoLock(credentialRowId)
+  if (said?.canLock !== true) return undefined
+  const proof = await askKeyProof(userId, credentialRowId)
+  if (!proof) return undefined
   const locked = await findLockedCopy(userId, credentialRowId)
-  if (locked) return { credential: credentialRowId, locked }
-  const handOver = await handOverSecretKey(userId, credentialRowId)
-  if (!handOver) return undefined
+  if (locked) return { credential: credentialRowId, proof, locked }
+  const handOver =
+    said.holdsKey === true ? undefined : await handOverSecretKey(userId, credentialRowId)
+  if (!handOver) return { credential: credentialRowId, proof }
   await recordAudit({
     actorType: 'user',
     actorUserId: userId,
@@ -275,7 +292,7 @@ async function deviceKeyAnswer(
     detail: { credentialRowId, sessionId },
     requestId: c.get('requestId'),
   })
-  return { credential: credentialRowId, handOver }
+  return { credential: credentialRowId, proof, handOver }
 }
 
 export function authRoutes(): Hono<AppEnv> {
@@ -486,11 +503,21 @@ export function authRoutes(): Hono<AppEnv> {
       Not for an invite: its passkey may be one that never opens the key, and a
       sign-in from before it could still add one that does. That sign-in ends.
     */
+    const { gaveNoLock } = response as { gaveNoLock?: unknown }
+    if (gaveNoLock === true) await recordNoLock(credentialRowId)
     const cookie = getCookie(c, SESSION_COOKIE)
     const here = cookie && !consumed ? await resolveSession(cookie) : undefined
     if (here && !here.delegate && here.userId === claimed.userId) {
       if (await markReauthenticated(here.id)) {
-        return c.json({ verified: true, pubkey, credential: credentialRowId })
+        // For a browser that holds the key and got the new passkey's lock as it
+        // was saved: it locks the key for it there and then (ESTI-1).
+        const proof = await askKeyProof(claimed.userId, credentialRowId)
+        return c.json({
+          verified: true,
+          pubkey,
+          credential: credentialRowId,
+          ...(proof ? { proof } : {}),
+        })
       }
     }
 
@@ -860,12 +887,22 @@ export function authRoutes(): Hono<AppEnv> {
    * `openKey` asks for the tap that also opens the key: the passkeys that
    * cannot lock it are left out, since offering one fails the whole prompt
    * (PEEKS-16). Any of them still confirms it is you.
+   *
+   * `credential` asks for one passkey by its id on their list (ESTI-1).
    */
   routes.post('/auth/reauth/options', requireSession, async (c) => {
     const { userId } = c.get('session')
-    const body = (await c.req.json().catch(() => null)) as { openKey?: unknown } | null
+    const body = (await c.req.json().catch(() => null)) as {
+      openKey?: unknown
+      credential?: unknown
+    } | null
     const left = body?.openKey === true ? await cannotLock(userId) : new Set<string>()
-    const credentials = (await listActiveCredentials(userId)).filter(({ id }) => !left.has(id))
+    const one = body?.credential
+    const credentials = (await listActiveCredentials(userId)).filter(
+      ({ id }) => !left.has(id) && (one === undefined || id === one),
+    )
+    // As below: an empty list would offer every passkey on the device.
+    if (credentials.length === 0 && one !== undefined) throw notFound('No such credential')
     // An empty list would offer every passkey on the device, these included.
     if (credentials.length === 0 && left.size > 0) {
       throw conflict('None of your passkeys can open your apps', { reason: 'cannot_lock' })
@@ -945,10 +982,14 @@ export function authRoutes(): Hono<AppEnv> {
 
   /**
    * Keep the locked copy the browser just made with a passkey's lock (7c249c6b).
-   * A full session with a recent tap, never a bot's delegated one; the first
-   * copy for a passkey stands. Read by nobody but Estiva ID's own page: no CORS,
+   * A full session with a recent tap, never a bot's delegated one, and proof
+   * that the browser holds the key (ESTI-1). Read by nobody but Estiva ID's own page: no CORS,
    * since every `estiva.app` page gets the same lock from a tap (RP_ID).
    */
+  const keyProofSchema = z.object({
+    challenge: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
+    signature: z.string().regex(/^[0-9a-f]{128}$/),
+  })
   const lockedCopySchema = z.object({
     credential: z.string().uuid(),
     copy: z.object({
@@ -957,16 +998,17 @@ export function authRoutes(): Hono<AppEnv> {
       iv: z.string().regex(/^[A-Za-z0-9_-]{16}$/),
       ciphertext: z.string().regex(/^[A-Za-z0-9_-]{60,80}$/),
     }),
+    proof: keyProofSchema,
   })
   routes.post('/me/locked-key', requireSession, requireRecentTap, async (c) => {
-    const { userId, id: sessionId } = c.get('session')
+    const { userId } = c.get('session')
     const parsed = lockedCopySchema.safeParse(await c.req.json().catch(() => null))
-    if (!parsed.success) throw badRequest('Expected { credential, copy }')
+    if (!parsed.success) throw badRequest('Expected { credential, copy, proof }')
     const outcome = await saveLockedCopy(
       userId,
-      sessionId,
       parsed.data.credential,
       parsed.data.copy,
+      parsed.data.proof,
     )
     if (outcome === 'refused') throw forbidden('That passkey cannot keep a locked key')
     if (outcome === 'saved') {
@@ -981,6 +1023,53 @@ export function authRoutes(): Hono<AppEnv> {
       })
     }
     return c.json({ ok: true, outcome })
+  })
+
+  // A tap of this passkey opened its stored copy here (ESTI-1). It is what
+  // Revoke, the reminder and the deletion of Estiva ID's copies count by.
+  const openedSchema = z.object({ credential: z.string().uuid(), proof: keyProofSchema })
+  routes.post('/me/key-opened', requireSession, async (c) => {
+    const { userId } = c.get('session')
+    const parsed = openedSchema.safeParse(await c.req.json().catch(() => null))
+    if (!parsed.success) throw badRequest('Expected { credential, proof }')
+    const { credential, proof } = parsed.data
+    if (!(await recordKeyOpened(userId, credential, proof))) {
+      throw forbidden('That passkey has not opened your key here')
+    }
+    await recordAudit({
+      actorType: 'user',
+      actorUserId: userId,
+      action: 'key.opened',
+      outcome: 'success',
+      detail: { credentialRowId: credential },
+      requestId: c.get('requestId'),
+    })
+    return c.json({ ok: true })
+  })
+
+  // The stored copy did not open with this passkey's lock: one that never has
+  // goes, and the passkey can be made ready again (ESTI-1).
+  const didNotOpenSchema = z.object({
+    credential: z.string().uuid(),
+    challenge: keyProofSchema.shape.challenge,
+  })
+  routes.post('/me/locked-key/did-not-open', requireSession, requireRecentTap, async (c) => {
+    const { userId } = c.get('session')
+    const parsed = didNotOpenSchema.safeParse(await c.req.json().catch(() => null))
+    if (!parsed.success) throw badRequest('Expected { credential, challenge }')
+    const { credential, challenge } = parsed.data
+    const dropped = await dropUnopenedCopy(userId, credential, challenge)
+    // One that has opened before stays, and is on record as failing: a passkey
+    // may give another lock on another device.
+    await recordAudit({
+      actorType: 'user',
+      actorUserId: userId,
+      action: dropped ? 'key.locked_copy_dropped' : 'key.locked_copy_did_not_open',
+      outcome: dropped ? 'success' : 'error',
+      detail: { credentialRowId: credential },
+      requestId: c.get('requestId'),
+    })
+    return c.json({ ok: true, dropped })
   })
 
   // Past 15 minutes from the tap, adding a passkey asks for the passkey first
@@ -1039,17 +1128,20 @@ export function authRoutes(): Hono<AppEnv> {
   })
 
   // `cannotLock` and `signedInWith` are what the unlock page chooses its card
-  // by (PEEKS-16).
+  // by (PEEKS-16); `opens` is what each does for the person's key (ESTI-1),
+  // unsaid for someone whose key does not open on devices.
   routes.get('/me/credentials', requireSession, async (c) => {
     const { userId, credentialId } = c.get('session')
-    const [credentials, unable] = await Promise.all([
+    const [credentials, unable, opens] = await Promise.all([
       listCredentialSummaries(userId),
       cannotLock(userId),
+      deviceKeysFor(userId).then((on) => (on ? whatPasskeysOpen(userId) : undefined)),
     ])
     return c.json({
       credentials: credentials.map((credential) => ({
         ...credential,
         cannotLock: unable.has(credential.id),
+        ...(opens ? { opens: opens.get(credential.id) } : {}),
         signedInWith: credential.id === credentialId,
       })),
     })
@@ -1095,7 +1187,10 @@ export function authRoutes(): Hono<AppEnv> {
     const revoked = await revokeCredential(userId, credentialRowId)
     if (revoked === 'gone') throw notFound('No such credential')
     if (revoked === 'last') {
-      throw conflict('Cannot revoke your only passkey. Enrol another device first.')
+      throw conflict('This is your only passkey. Add another first.')
+    }
+    if (revoked === 'only-opener') {
+      throw conflict('No other passkey has opened your apps yet. Use another one first.')
     }
 
     await recordAudit({
