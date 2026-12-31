@@ -1421,8 +1421,8 @@ packages:
     resolution: {integrity: sha512-3hN7NaskYvMDLQY55gnW3NQ+mesEAepTqlg+VEbj7zzqEMBVNhzcGYYeqFo/TlYz6eQiFcp1HcsCZO+nGgS8zg==}
     engines: {node: '>=6.9.0'}
 
-  glob@14.0.7:
-    resolution: {integrity: sha512-ob8P0VbyEjcLG2ycNYmzYhZj65kkcN5b7tt5moGhTq3rkXtuU8MB+i0GIzPtLnSHVF2DkK4M+nQRojDvsOGVJw==}
+  glob@14.0.9:
+    resolution: {integrity: sha512-b/6Wnp44YaDWEjgsUduPeOq2X/1/ZvhRpSOwKI5+QpCtLKGpCydMXuQDcmiqFOVosTOoI+g7vXwZrmpz9bU9Lw==}
     engines: {node: 18 || 20 || >=22}
 
   hasown@2.0.4:
@@ -2341,7 +2341,7 @@ snapshots:
 
   '@joshwooding/vite-plugin-react-docgen-typescript@0.7.0(typescript@5.9.3)(vite@8.4.1(@types/node@22.20.1)(esbuild@0.28.1)(tsx@4.23.5))':
     dependencies:
-      glob: 14.0.7
+      glob: 14.0.9
       react-docgen-typescript: 2.4.0(typescript@5.9.3)
       vite: 8.4.1(@types/node@22.20.1)(esbuild@0.28.1)(tsx@4.23.5)
     optionalDependencies:
@@ -3186,7 +3186,7 @@ snapshots:
 
   gensync@1.0.0-beta.2: {}
 
-  glob@14.0.7:
+  glob@14.0.9:
     dependencies:
       minimatch: 11.0.10
       minipass: 7.1.3
